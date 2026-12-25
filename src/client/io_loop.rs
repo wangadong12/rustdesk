@@ -2385,6 +2385,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             return false;
                         }
                     }
+                    Some(misc::Union::TaskbarAppsJson(json)) => {
+                        self.handler.taskbar_apps(json);
+                    }
                     Some(misc::Union::Uac(uac)) => {
                         let keyboard = self.handler.server_keyboard_enabled.read().unwrap().clone();
                         #[cfg(feature = "flutter")]
