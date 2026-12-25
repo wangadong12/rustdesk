@@ -2515,7 +2515,22 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+fn ensure_default_custom_server() {
+    if Config::get_option("custom-rendezvous-server").is_empty() {
+        Config::set_option(
+            "custom-rendezvous-server".to_owned(),
+            "111.39.24.156".to_owned(),
+        );
+        Config::set_option("relay-server".to_owned(), "111.39.24.156".to_owned());
+        Config::set_option(
+            "key".to_owned(),
+            "jeywQp9tEv4nO5BhW56h+JXXvG95K9oROhdz142coeY=".to_owned(),
+        );
+    }
+}
+
 pub fn load_custom_client() {
+    ensure_default_custom_server();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

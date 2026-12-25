@@ -1028,6 +1028,10 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("chat_client_mode", &[("text", &msg)], &[]);
     }
 
+    fn taskbar_apps(&self, json: String) {
+        self.push_event("taskbar_apps", &[("data", &json)], &[]);
+    }
+
     fn switch_display(&self, display: &SwitchDisplay) {
         let resolutions = serialize_resolutions(&display.resolutions.resolutions);
         self.push_event(
