@@ -4237,6 +4237,33 @@ impl Connection<'_> {
                             }
                         }
                     }
+                    #[cfg(windows)]
+                    Some(misc::Union::ListTaskbarApps(_)) => {
+                        if self.is_remote() && self.peer_keyboard_enabled() {
+                            let json = crate::platform::windows::list_taskbar_apps_json();
+                            let mut misc = Misc::new();
+                            misc.set_taskbar_apps_json(json);
+                            let mut msg_out = Message::new();
+                            msg_out.set_misc(misc);
+                            self.send(msg_out).await;
+                        }
+                    }
+                    #[cfg(windows)]
+                    Some(misc::Union::ActivateTaskbarApp(hwnd)) => {
+                        if self.is_remote() && self.peer_keyboard_enabled() {
+                            crate::platform::windows::activate_taskbar_app(hwnd);
+                        }
+                    }
+                    #[cfg(windows)]
+                    Some(misc::Union::PasteImage(data)) => {
+                        if self.is_remote()
+                            && self.peer_keyboard_enabled()
+                            && !data.is_empty()
+                            && data.len() <= 10 * 1024 * 1024
+                        {
+                            crate::platform::windows::paste_image_to_clipboard(&data);
+                        }
+                    }
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
