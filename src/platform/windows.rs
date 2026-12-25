@@ -5134,13 +5134,14 @@ unsafe fn get_window_icon_png_base64(hwnd: winapi::shared::windef::HWND) -> Stri
             winnt::PROCESS_QUERY_LIMITED_INFORMATION,
             winuser::{
                 DestroyIcon, DrawIconEx, GetClassLongPtrW, GetDC, GetWindowThreadProcessId,
-                ReleaseDC, SendMessageTimeoutW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, ICON_BIG,
+                ReleaseDC, SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM, ICON_BIG,
                 ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG, WM_GETICON,
             },
         },
     };
 
     const SIZE: i32 = 32;
+    const DI_NORMAL: UINT = 0x0003;
 
     let mut hicon: HICON = null_mut();
     let mut owned_icon = false;
@@ -5272,7 +5273,7 @@ unsafe fn get_window_icon_png_base64(hwnd: winapi::shared::windef::HWND) -> Stri
         SIZE,
         0,
         null_mut(),
-        DI_NORMAL as UINT,
+        DI_NORMAL,
     );
     GdiFlush();
 
