@@ -88,6 +88,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
 /// mouseMode only:
 ///   DoubleFiner -> right click
 ///   HoldDrag -> left drag
+enum _MobileDragAxis { none, undecided, horizontalSelect, verticalOrPan }
+
 class _RawTouchGestureDetectorRegionState
     extends State<RawTouchGestureDetectorRegion> {
   Offset _cacheLongPressPosition = Offset(0, 0);
@@ -107,33 +109,30 @@ class _RawTouchGestureDetectorRegionState
   bool _touchModePanStarted = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
-  // Scheme A (mobile touch mode): immediate one-finger drag scrolls smoothly,
-  // holding still >= 250ms arms left-button drag-select (with haptic feedback).
-  Timer? _touchHoldArmTimer;
-  Offset? _touchDownLocalPos;
-  bool _touchDragSelectArmed = false;
-  bool _touchDragSelectActive = false;
-  bool _touchScrollMode = false;
+  // Mobile touch-mode axis-locked gesture:
+  // - Touch mode: horizontal swipe (|dx| > |dy|) => hold left mouse button to select text;
+  //               vertical swipe (|dy| >= |dx|) => smooth vertical scroll.
+  // - Both touch & mouse mode: tap-then-drag (HoldDrag) => hold left mouse button to select text / drag anywhere,
+  //   while normal single-finger slide in mouse mode still moves the cursor freely without accidental drags!
+  Offset? _dragAnchorPos;
+  Offset _dragAccum = Offset.zero;
+  _MobileDragAxis _dragAxis = _MobileDragAxis.none;
   double _touchScrollAccum = 0.0;
-  static const Duration _kTouchDragArmDelay = Duration(milliseconds: 250);
+  static const double _kAxisLockThresholdPx = 8.0;
   static const double _kTouchScrollStepPx = 14.0;
 
-  bool get _useMobileTouchScrollScheme =>
+  bool get _useTouchAxisSelectAndScroll =>
       isMobile &&
       ffiModel.touchMode &&
       !ffiModel.isPeerAndroid &&
       !inputModel.relativeMouseMode.value &&
       !widget.isCamera;
 
-  void _cancelTouchHoldArm() {
-    _touchHoldArmTimer?.cancel();
-    _touchHoldArmTimer = null;
-  }
-
-  @override
-  void dispose() {
-    _cancelTouchHoldArm();
-    super.dispose();
+  void _resetDragGesture() {
+    _dragAxis = _MobileDragAxis.none;
+    _dragAccum = Offset.zero;
+    _dragAnchorPos = null;
+    _touchScrollAccum = 0.0;
   }
 
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
@@ -179,15 +178,8 @@ class _RawTouchGestureDetectorRegionState
       _lastPosOfDoubleTapDown = d.localPosition;
       // Desktop or mobile "Touch mode"
       _lastTapDownDetails = d;
-      if (_useMobileTouchScrollScheme) {
-        _cancelTouchHoldArm();
-        _touchDownLocalPos = d.localPosition;
-        _touchDragSelectArmed = false;
-        _touchHoldArmTimer = Timer(_kTouchDragArmDelay, () {
-          if (!mounted) return;
-          _touchDragSelectArmed = true;
-          HapticFeedback.mediumImpact();
-        });
+      if (_useTouchAxisSelectAndScroll) {
+        _dragAnchorPos = d.localPosition;
       }
     } else {
       _lastTapDownPositionForMouseMode = d.localPosition;
@@ -195,9 +187,6 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTapUp(TapUpDetails d) async {
-    _cancelTouchHoldArm();
-    final wasArmed = _touchDragSelectArmed;
-    _touchDragSelectArmed = false;
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     if (isNotTouchBasedDevice()) {
@@ -215,7 +204,7 @@ class _RawTouchGestureDetectorRegionState
           await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
       if (isMoved) {
         // If pan already handled 'down', don't send it again.
-        if ((lastTapDownDetails != null || wasArmed) && !_touchModePanStarted) {
+        if (lastTapDownDetails != null && !_touchModePanStarted) {
           await inputModel.tapDown(MouseButtons.left);
         }
         await inputModel.tapUp(MouseButtons.left);
@@ -310,8 +299,6 @@ class _RawTouchGestureDetectorRegionState
 
   // for mobiles
   onLongPress() async {
-    _cancelTouchHoldArm();
-    _touchDragSelectArmed = false;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -380,8 +367,18 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!handleTouch) {
-      if (isSpecialHoldDragActive) return;
+    if (isSpecialHoldDragActive) return;
+    if (handleTouch) {
+      if (!isMobile || ffiModel.isPeerAndroid) return;
+      if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
+        return;
+      }
+      if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
+        return;
+      }
+      await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+      await inputModel.sendMouse('down', MouseButtons.left);
+    } else {
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -390,9 +387,12 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!handleTouch) {
-      if (isSpecialHoldDragActive) return;
-      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
+    if (isSpecialHoldDragActive) return;
+    if (handleTouch) {
+      if (!isMobile || ffiModel.isPeerAndroid) return;
+      await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+    } else {
+      await ffi.cursorModel.updatePan(d.delta, d.localPosition, false);
     }
   }
 
@@ -400,46 +400,40 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!handleTouch) {
-      await inputModel.sendMouse('up', MouseButtons.left);
-    }
+    if (handleTouch && (!isMobile || ffiModel.isPeerAndroid)) return;
+    await inputModel.sendMouse('up', MouseButtons.left);
   }
 
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
-    _cancelTouchHoldArm();
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (handleTouch) {
+
+    if (_useTouchAxisSelectAndScroll) {
       if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
-        _touchDragSelectArmed = false;
+        _resetDragGesture();
         return;
       }
       if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
-        _touchDragSelectArmed = false;
+        _resetDragGesture();
         return;
       }
+      _dragAnchorPos ??= d.localPosition;
+      _dragAccum = Offset.zero;
+      _touchScrollAccum = 0.0;
+      _dragAxis = _MobileDragAxis.undecided;
+      _touchModePanStarted = true;
+      return;
+    }
 
-      if (_useMobileTouchScrollScheme) {
-        _touchModePanStarted = true;
-        if (_touchDragSelectArmed) {
-          // User held still >= 250ms before dragging -> left-click drag-select!
-          _touchDragSelectArmed = false;
-          _touchDragSelectActive = true;
-          _touchScrollMode = false;
-          final anchor = _touchDownLocalPos ?? d.localPosition;
-          await ffi.cursorModel.move(anchor.dx, anchor.dy);
-          await inputModel.sendMouse('down', MouseButtons.left);
-          await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
-        } else {
-          // Immediate swipe -> smooth vertical scroll (no accidental selection!).
-          _touchScrollMode = true;
-          _touchDragSelectActive = false;
-          _touchScrollAccum = 0.0;
-        }
+    if (handleTouch) {
+      if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
+        return;
+      }
+      if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
         return;
       }
 
@@ -453,17 +447,11 @@ class _RawTouchGestureDetectorRegionState
         ffi.cursorModel.trySetRemoteWindowCoords();
       }
 
-      // Workaround for the issue that the first pan event is sent a long time after the start event.
-      // If the time interval between the start event and the first pan event is less than 500ms,
-      // we consider to use the long press position as the start position.
-      //
-      // TODO: We should find a better way to send the first pan event as soon as possible.
       if (DateTime.now().millisecondsSinceEpoch - _cacheLongPressPositionTs <
           500) {
         await ffi.cursorModel
             .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
       }
-      // In relative mouse mode, skip mouse down - only send movement via sendMobileRelativeMouseMove
       if (!inputModel.relativeMouseMode.value) {
         await inputModel.sendMouse('down', MouseButtons.left);
       }
@@ -491,7 +479,34 @@ class _RawTouchGestureDetectorRegionState
     if (handleTouch && !_touchModePanStarted) {
       return;
     }
-    if (_touchScrollMode) {
+
+    if (_useTouchAxisSelectAndScroll && _dragAxis != _MobileDragAxis.none) {
+      if (_dragAxis == _MobileDragAxis.undecided) {
+        _dragAccum += d.delta;
+        if (_dragAccum.distance < _kAxisLockThresholdPx) {
+          return;
+        }
+        if (_dragAccum.dx.abs() > _dragAccum.dy.abs() * 1.1) {
+          // Horizontal drag in touch mode => select text with left button down
+          _dragAxis = _MobileDragAxis.horizontalSelect;
+          final anchor = _dragAnchorPos ?? d.localPosition;
+          await ffi.cursorModel.move(anchor.dx, anchor.dy);
+          await inputModel.sendMouse('down', MouseButtons.left);
+          await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+        } else {
+          // Vertical drag in touch mode => smooth natural scrolling
+          _dragAxis = _MobileDragAxis.verticalOrPan;
+          _touchScrollAccum += _dragAccum.dy;
+        }
+        return;
+      }
+
+      if (_dragAxis == _MobileDragAxis.horizontalSelect) {
+        await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+        return;
+      }
+
+      // _MobileDragAxis.verticalOrPan
       _touchScrollAccum += d.delta.dy;
       while (_touchScrollAccum.abs() >= _kTouchScrollStepPx) {
         // Natural scrolling: swipe finger up (dy < 0) scrolls page down (-1).
@@ -502,6 +517,7 @@ class _RawTouchGestureDetectorRegionState
       }
       return;
     }
+
     // In relative mouse mode, send delta directly without position tracking.
     if (inputModel.relativeMouseMode.value) {
       await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
@@ -511,50 +527,46 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanEnd(DragEndDetails d) async {
-    _cancelTouchHoldArm();
-    _touchDragSelectArmed = false;
-    final wasScrollMode = _touchScrollMode;
-    final wasDragSelect = _touchDragSelectActive;
-    _touchScrollMode = false;
-    _touchDragSelectActive = false;
+    final prevAxis = _dragAxis;
+    _resetDragGesture();
     _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (wasScrollMode) {
+    if (prevAxis != _MobileDragAxis.none) {
+      if (prevAxis == _MobileDragAxis.horizontalSelect) {
+        await inputModel.sendMouse('up', MouseButtons.left);
+      }
       return;
     }
     if (isDesktop || isWebDesktop) {
       ffi.cursorModel.clearRemoteWindowCoords();
     }
     if (handleTouch) {
-      // In relative mouse mode, skip mouse up - matches the skipped mouse down in onOneFingerPanStart
-      if (wasDragSelect || !inputModel.relativeMouseMode.value) {
+      if (!inputModel.relativeMouseMode.value) {
         await inputModel.sendMouse('up', MouseButtons.left);
       }
     }
   }
 
-  // Reset `_touchModePanStarted` if the one-finger pan gesture is cancelled
-  // or rejected by the gesture arena. Without this, the flag can remain
-  // stuck in the "started" state and cause issues such as the Magic Mouse
-  // double-click problem on iPad with magic mouse.
+  // Reset drag state if the one-finger pan gesture is cancelled
+  // or rejected by the gesture arena.
   onOneFingerPanCancel() {
-    _cancelTouchHoldArm();
-    _touchDragSelectArmed = false;
-    final wasDragSelect = _touchDragSelectActive;
-    _touchScrollMode = false;
-    _touchDragSelectActive = false;
+    final prevAxis = _dragAxis;
+    _resetDragGesture();
     _touchModePanStarted = false;
-    if (wasDragSelect) {
+    if (prevAxis == _MobileDragAxis.horizontalSelect) {
       inputModel.sendMouse('up', MouseButtons.left);
     }
   }
 
   // scale + pan event
   onTwoFingerScaleStart(ScaleStartDetails d) {
-    _cancelTouchHoldArm();
-    _touchDragSelectArmed = false;
+    final prevAxis = _dragAxis;
+    _resetDragGesture();
+    if (prevAxis == _MobileDragAxis.horizontalSelect) {
+      inputModel.sendMouse('up', MouseButtons.left);
+    }
     _lastTapDownDetails = null;
     if (isNotTouchBasedDevice()) {
       return;
