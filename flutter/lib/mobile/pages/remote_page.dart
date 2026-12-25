@@ -8,6 +8,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_edge_tools.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -88,9 +89,19 @@ class RemotePage extends StatefulWidget {
 }
 
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+  static const _volumeKeysChannel =
+      MethodChannel('org.rustdesk.custom/volume_keys');
+  static const double _kTopBarHeight = 38.0;
+
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
+  bool _leftShortcutsExpanded = false;
+  bool _leftShortcutsBeforeAppSwitcher = false;
+  bool _showAppSwitcher = false;
+  bool _interceptVolumeKeys = isAndroid;
+  Offset? _tapRipplePos;
+  int _tapRippleSeq = 0;
   String _value = '';
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
@@ -171,6 +182,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     inputModel.keyboardInputAllowed = true;
 
+    if (isAndroid) {
+      _volumeKeysChannel.setMethodCallHandler(_handleVolumeKeyCall);
+      _syncVolumeKeyIntercept();
+    }
+
     // Wayland sessions may use clipboard-based text input on the controlled side.
     // Require explicit user confirmation before allowing soft-keyboard and
     // clipboard-assisted text input. Physical keyboard events are not gated here.
@@ -207,6 +223,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
+    if (isAndroid) {
+      unawaited(_volumeKeysChannel.invokeMethod('set_intercept', false));
+      _volumeKeysChannel.setMethodCallHandler(null);
+    }
     inputModel.keyboardInputAllowed = true;
     await gFFI.close();
     _timer?.cancel();
@@ -482,17 +502,117 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
-  Widget _bottomWidget() => _showGestureHelp
-      ? getGestureHelp()
-      : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
-          ? getBottomAppBar()
-          : Offstage());
+  Widget _topBarWidget() => gFFI.ffiModel.pi.displays.isNotEmpty
+      ? Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_showBar) getTopAppBar(),
+            if (_showGestureHelp) getGestureHelp(),
+          ],
+        )
+      : const Offstage();
+
+  Future<dynamic> _handleVolumeKeyCall(MethodCall call) async {
+    if (!mounted) return null;
+    if (call.method == 'scroll') {
+      final dir = (call.arguments as int?) ?? 0;
+      if (dir != 0) {
+        gFFI.inputModel.scroll(dir);
+        HapticFeedback.selectionClick();
+      }
+    } else if (call.method == 'toggle_mode') {
+      gFFI.ffiModel.toggleTouchMode();
+      final isTouch = gFFI.ffiModel.touchMode;
+      bind.mainSetLocalOption(
+          key: kOptionTouchMode, value: isTouch ? 'Y' : 'N');
+      HapticFeedback.mediumImpact();
+      showToast(isTouch ? '触控模式' : '鼠标模式');
+      setState(() {});
+    }
+    return null;
+  }
+
+  void _syncVolumeKeyIntercept() {
+    if (!isAndroid) return;
+    unawaited(_volumeKeysChannel.invokeMethod(
+        'set_intercept', _interceptVolumeKeys));
+  }
+
+  void _toggleVolumeKeyIntercept() {
+    setState(() => _interceptVolumeKeys = !_interceptVolumeKeys);
+    _syncVolumeKeyIntercept();
+    HapticFeedback.selectionClick();
+    showToast(_interceptVolumeKeys ? '已接管音量键（滚动/双击切模式）' : '已释放音量键给系统');
+  }
+
+  void _toggleAppSwitcher() {
+    HapticFeedback.selectionClick();
+    if (!_showAppSwitcher) {
+      _leftShortcutsBeforeAppSwitcher = _leftShortcutsExpanded;
+      setState(() {
+        _showAppSwitcher = true;
+        _showGestureHelp = false;
+      });
+      // Immediately open OS task view so open apps appear on screen right away.
+      final isMac = gFFI.ffiModel.pi.platform == kPeerPlatformMacOS;
+      final oldCtrl = inputModel.ctrl;
+      final oldCmd = inputModel.command;
+      if (isMac) {
+        inputModel.ctrl = true;
+        inputModel.inputKey('VK_UP');
+      } else {
+        inputModel.command = true;
+        inputModel.inputKey('VK_TAB');
+      }
+      inputModel.ctrl = oldCtrl;
+      inputModel.command = oldCmd;
+    } else {
+      setState(() {
+        _showAppSwitcher = false;
+        _leftShortcutsExpanded = _leftShortcutsBeforeAppSwitcher;
+      });
+    }
+  }
+
+  void _closeAppSwitcher() {
+    if (!_showAppSwitcher) return;
+    setState(() {
+      _showAppSwitcher = false;
+      _leftShortcutsExpanded = _leftShortcutsBeforeAppSwitcher;
+    });
+  }
+
+  void _showTapRipple(Offset localPos) {
+    if (!mounted) return;
+    setState(() {
+      _tapRipplePos = localPos;
+      _tapRippleSeq++;
+    });
+  }
+
+  Widget _topExpandButton() => Positioned(
+        top: 5,
+        right: 6,
+        child: Material(
+          color: MyTheme.accent.withOpacity(0.86),
+          elevation: 4,
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() => _showBar = true),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              child: Icon(Icons.expand_more, color: Colors.white, size: 18),
+            ),
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    final showActionButton = keyboardIsVisible || _showGestureHelp;
 
     return WillPopScope(
       onWillPop: () async {
@@ -509,9 +629,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               : FloatingActionButton(
                   mini: !keyboardIsVisible,
                   child: Icon(
-                    (keyboardIsVisible || _showGestureHelp)
-                        ? Icons.expand_more
-                        : Icons.expand_less,
+                    Icons.expand_more,
                     color: Colors.white,
                   ),
                   backgroundColor: MyTheme.accent,
@@ -524,8 +642,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         _physicalFocusNode.requestFocus();
                       } else if (_showGestureHelp) {
                         _showGestureHelp = false;
-                      } else {
-                        _showBar = !_showBar;
                       }
                     });
                   }),
@@ -539,7 +655,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           gFFI.ffiModel.tryShowAndroidActionsOverlay();
                           return Offstage();
                         }(),
-                  _bottomWidget(),
                   gFFI.ffiModel.pi.isSet.isFalse
                       ? emptyOverlay(MyTheme.canvasColor)
                       : Offstage(),
@@ -566,13 +681,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: withKeyHelpTools(
-                                    inputModel.isPhysicalMouse.value
-                                        ? getBodyForMobile()
-                                        : RawTouchGestureDetectorRegion(
-                                            child: getBodyForMobile(),
-                                            ffi: gFFI,
-                                          )),
+                                child: Column(
+                                  children: [
+                                    Obx(() => _topBarWidget()),
+                                    Expanded(
+                                      child: withKeyHelpTools(
+                                        inputModel.isPhysicalMouse.value
+                                            ? getBodyForMobile()
+                                            : RawTouchGestureDetectorRegion(
+                                                child: getBodyForMobile(),
+                                                ffi: gFFI,
+                                                onTouchTapFeedback:
+                                                    _showTapRipple,
+                                              ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               );
                             }),
                           ),
@@ -603,107 +728,169 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget getBottomAppBar() {
+  Widget _slimBarIcon({
+    required Widget icon,
+    required VoidCallback? onPressed,
+    String? tooltip,
+    bool active = false,
+  }) {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 1),
+      decoration: active
+          ? BoxDecoration(
+              color: Colors.white.withOpacity(0.24),
+              borderRadius: BorderRadius.circular(6),
+            )
+          : null,
+      child: IconButton(
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        visualDensity: VisualDensity.compact,
+        iconSize: 19,
+        color: Colors.white,
+        tooltip: tooltip,
+        icon: icon,
+        onPressed: onPressed,
+      ),
+    );
+  }
+
+  Widget getTopAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
-    return BottomAppBar(
-      elevation: 10,
+    return Material(
+      elevation: 4,
       color: MyTheme.accent,
-      child: Row(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Row(
-              children: <Widget>[
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.clear),
-                      onPressed: () {
-                        clientClose(sessionId, gFFI);
-                      },
-                    ),
-                    if (bind.mainGetBuildinOption(
-                            key: kOptionHideToolbarDisplaySettings) !=
-                        'Y')
-                      IconButton(
-                        color: Colors.white,
-                        icon: Icon(Icons.tv),
-                        onPressed: () {
-                          setState(() => _showEdit = false);
-                          showOptions(context, widget.id, gFFI.dialogManager);
+      child: SizedBox(
+        height: _kTopBarHeight,
+        child: Row(
+          mainAxisSize: MainAxisSize.max,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                    children: <Widget>[
+                          _slimBarIcon(
+                            icon: const Icon(Icons.clear),
+                            tooltip: '断开',
+                            onPressed: () {
+                              clientClose(sessionId, gFFI);
+                            },
+                          ),
+                          if (bind.mainGetBuildinOption(
+                                  key: kOptionHideToolbarDisplaySettings) !=
+                              'Y')
+                            _slimBarIcon(
+                              icon: const Icon(Icons.tv),
+                              tooltip: '显示',
+                              onPressed: () {
+                                setState(() => _showEdit = false);
+                                showOptions(
+                                    context, widget.id, gFFI.dialogManager);
+                              },
+                            )
+                        ] +
+                        (isWebDesktop || ffiModel.viewOnly || !ffiModel.keyboard
+                            ? []
+                            : gFFI.ffiModel.isPeerAndroid
+                                ? [
+                                    _slimBarIcon(
+                                        icon: const Icon(Icons.keyboard),
+                                        onPressed: openKeyboard),
+                                    _slimBarIcon(
+                                      icon: const Icon(Icons.build),
+                                      onPressed: () => gFFI.dialogManager
+                                          .toggleMobileActionsOverlay(
+                                              ffi: gFFI),
+                                    )
+                                  ]
+                                : [
+                                    _slimBarIcon(
+                                        icon: const Icon(Icons.keyboard),
+                                        tooltip: '键盘',
+                                        onPressed: openKeyboard),
+                                    if (bind.mainGetBuildinOption(
+                                            key:
+                                                kOptionHideToolbarKeyboardSettings) !=
+                                        'Y')
+                                      _slimBarIcon(
+                                        icon: Icon(gFFI.ffiModel.touchMode
+                                            ? Icons.touch_app
+                                            : Icons.mouse),
+                                        tooltip: '触控/鼠标',
+                                        active: _showGestureHelp,
+                                        onPressed: () => setState(() =>
+                                            _showGestureHelp =
+                                                !_showGestureHelp),
+                                      ),
+                                    _slimBarIcon(
+                                      icon: const Icon(Icons.apps_rounded),
+                                      tooltip: '切换应用',
+                                      active: _showAppSwitcher,
+                                      onPressed: _toggleAppSwitcher,
+                                    ),
+                                    if (isAndroid)
+                                      _slimBarIcon(
+                                        icon: Icon(_interceptVolumeKeys
+                                            ? Icons.volume_up
+                                            : Icons.volume_off),
+                                        tooltip: _interceptVolumeKeys
+                                            ? '已接管音量键'
+                                            : '已释放音量键',
+                                        active: _interceptVolumeKeys,
+                                        onPressed: _toggleVolumeKeyIntercept,
+                                      ),
+                                  ]) +
+                        (isWeb
+                            ? []
+                            : <Widget>[
+                                futureBuilder(
+                                    future: gFFI.invokeMethod("get_value",
+                                        "KEY_IS_SUPPORT_VOICE_CALL"),
+                                    hasData: (isSupportVoiceCall) =>
+                                        _slimBarIcon(
+                                          icon: isAndroid && isSupportVoiceCall
+                                              ? SvgPicture.asset(
+                                                  'assets/chat.svg',
+                                                  width: 18,
+                                                  height: 18,
+                                                  colorFilter: ColorFilter.mode(
+                                                      Colors.white,
+                                                      BlendMode.srcIn))
+                                              : const Icon(Icons.message),
+                                          onPressed: () => isAndroid &&
+                                                  isSupportVoiceCall
+                                              ? showChatOptions(widget.id)
+                                              : onPressedTextChat(widget.id),
+                                        ))
+                              ]) +
+                        [
+                          _slimBarIcon(
+                            icon: const Icon(Icons.more_vert),
+                            tooltip: '更多',
+                            onPressed: () {
+                              setState(() => _showEdit = false);
+                              showActions(widget.id);
+                            },
+                          ),
+                        ]),
+              ),
+            ),
+            Obx(() => _slimBarIcon(
+                  icon: const Icon(Icons.expand_less),
+                  tooltip: '收起',
+                  onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
+                      ? null
+                      : () {
+                          setState(() {
+                            _showBar = !_showBar;
+                            if (!_showBar) _showGestureHelp = false;
+                          });
                         },
-                      )
-                  ] +
-                  (isWebDesktop || ffiModel.viewOnly || !ffiModel.keyboard
-                      ? []
-                      : gFFI.ffiModel.isPeerAndroid
-                          ? [
-                              IconButton(
-                                  color: Colors.white,
-                                  icon: Icon(Icons.keyboard),
-                                  onPressed: openKeyboard),
-                              IconButton(
-                                color: Colors.white,
-                                icon: const Icon(Icons.build),
-                                onPressed: () => gFFI.dialogManager
-                                    .toggleMobileActionsOverlay(ffi: gFFI),
-                              )
-                            ]
-                          : [
-                              IconButton(
-                                  color: Colors.white,
-                                  icon: Icon(Icons.keyboard),
-                                  onPressed: openKeyboard),
-                              if (bind.mainGetBuildinOption(
-                                      key: kOptionHideToolbarKeyboardSettings) !=
-                                  'Y')
-                                IconButton(
-                                  color: Colors.white,
-                                  icon: Icon(gFFI.ffiModel.touchMode
-                                      ? Icons.touch_app
-                                      : Icons.mouse),
-                                  onPressed: () => setState(
-                                      () => _showGestureHelp = !_showGestureHelp),
-                                ),
-                            ]) +
-                  (isWeb
-                      ? []
-                      : <Widget>[
-                          futureBuilder(
-                              future: gFFI.invokeMethod(
-                                  "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
-                              hasData: (isSupportVoiceCall) => IconButton(
-                                    color: Colors.white,
-                                    icon: isAndroid && isSupportVoiceCall
-                                        ? SvgPicture.asset('assets/chat.svg',
-                                            colorFilter: ColorFilter.mode(
-                                                Colors.white, BlendMode.srcIn))
-                                        : Icon(Icons.message),
-                                    onPressed: () =>
-                                        isAndroid && isSupportVoiceCall
-                                            ? showChatOptions(widget.id)
-                                            : onPressedTextChat(widget.id),
-                                  ))
-                        ]) +
-                  [
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.more_vert),
-                      onPressed: () {
-                        setState(() => _showEdit = false);
-                        showActions(widget.id);
-                      },
-                    ),
-                  ]),
-          Obx(() => IconButton(
-                color: Colors.white,
-                icon: Icon(Icons.expand_more),
-                onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                    ? null
-                    : () {
-                        setState(() => _showBar = !_showBar);
-                      },
-              )),
-        ],
+                )),
+          ],
+        ),
       ),
     );
   }
@@ -711,7 +898,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool get showCursorPaint =>
       !gFFI.ffiModel.isPeerAndroid &&
       !gFFI.canvasModel.cursorEmbedded &&
-      !gFFI.inputModel.relativeMouseMode.value;
+      !gFFI.inputModel.relativeMouseMode.value &&
+      !gFFI.ffiModel.touchMode;
 
   // The key bar sits above the canvas, outside its gesture region: a touch on the bar must not
   // also reach the canvas recognizers, which would send it to the remote as a mouse event.
@@ -719,6 +907,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // stack. The mouse-mode virtual mouse stays inside the region: see getBodyForMobile.
   Widget withKeyHelpTools(Widget body) => Stack(children: [
         Positioned.fill(child: body),
+        if (_tapRipplePos != null)
+          _TapRippleOverlay(
+            key: ValueKey<int>(_tapRippleSeq),
+            position: _tapRipplePos!,
+          ),
+        Obx(() {
+          final chatKeyboardRequested =
+              gFFI.chatModel.softKeyboardRequested.value;
+          final kbVisible = keyboardVisibilityController.isVisible &&
+              (_showEdit || chatKeyboardRequested);
+          return MobileEdgeTools(
+            ffi: gFFI,
+            keyboardIsVisible: kbVisible || _showGestureHelp,
+            leftExpanded: _leftShortcutsExpanded,
+            onLeftExpandedChanged: (v) =>
+                setState(() => _leftShortcutsExpanded = v),
+            showAppSwitcher: _showAppSwitcher,
+            onCloseAppSwitcher: _closeAppSwitcher,
+          );
+        }),
+        Obx(() => !_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
+            ? _topExpandButton()
+            : const Offstage()),
         Obx(() {
           final chatKeyboardRequested =
               gFFI.chatModel.softKeyboardRequested.value;
@@ -837,9 +1048,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void showActions(String id) async {
-    final size = MediaQuery.of(context).size;
     final x = 120.0;
-    final y = size.height;
+    final y = MediaQuery.of(context).padding.top + _kTopBarHeight;
     final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
 
@@ -947,9 +1157,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         .map((e) => PopupMenuItem<int>(child: e.value.getChild(), value: e.key))
         .toList();
     Future.delayed(Duration.zero, () async {
-      final size = MediaQuery.of(context).size;
       final x = 120.0;
-      final y = size.height;
+      final y = MediaQuery.of(context).padding.top + _kTopBarHeight;
       var index = await showMenu(
         context: context,
         position: RelativeRect.fromLTRB(x, y, x, y),
@@ -963,21 +1172,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   /// aka changeTouchMode
-  BottomAppBar getGestureHelp() {
-    return BottomAppBar(
-        child: SingleChildScrollView(
-            controller: ScrollController(),
-            padding: EdgeInsets.symmetric(vertical: 10),
-            child: GestureHelp(
-              touchMode: gFFI.ffiModel.touchMode,
-              onTouchModeChange: (t) {
-                gFFI.ffiModel.toggleTouchMode();
-                final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
-                bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
-              },
-              virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
-              inputModel: gFFI.inputModel,
-            )));
+  Widget getGestureHelp() {
+    return Material(
+        elevation: 6,
+        color: Theme.of(context).bottomAppBarTheme.color ??
+            Theme.of(context).colorScheme.surface,
+        child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.45,
+            ),
+            child: SingleChildScrollView(
+                controller: ScrollController(),
+                padding: EdgeInsets.symmetric(vertical: 10),
+                child: GestureHelp(
+                  touchMode: gFFI.ffiModel.touchMode,
+                  onTouchModeChange: (t) {
+                    gFFI.ffiModel.toggleTouchMode();
+                    final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
+                    bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
+                  },
+                  virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
+                  inputModel: gFFI.inputModel,
+                ))));
   }
 
   // * Currently mobile does not enable map mode
@@ -1291,8 +1507,8 @@ class CursorPaint extends StatelessWidget {
     return CustomPaint(
       painter: ImagePainter(
           image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
+          x: m.x * factor + c.x / s2 - hotx,
+          y: m.y * factor + (c.y + adjust) / s2 - hoty,
           scale: s2),
     );
   }
@@ -1614,5 +1830,59 @@ class FABLocation extends FloatingActionButtonLocation {
   Offset getOffset(ScaffoldPrelayoutGeometry scaffoldGeometry) {
     final offset = location.getOffset(scaffoldGeometry);
     return Offset(offset.dx + offsetX, offset.dy + offsetY);
+  }
+}
+
+class _TapRippleOverlay extends StatefulWidget {
+  final Offset position;
+
+  const _TapRippleOverlay({super.key, required this.position});
+
+  @override
+  State<_TapRippleOverlay> createState() => _TapRippleOverlayState();
+}
+
+class _TapRippleOverlayState extends State<_TapRippleOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+  )..forward();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final t = Curves.easeOut.transform(_controller.value);
+          if (t >= 1.0) return const SizedBox.shrink();
+          final radius = 6.0 + t * 18.0;
+          final opacity = (1.0 - t) * 0.85;
+          return Positioned(
+            left: widget.position.dx - radius,
+            top: widget.position.dy - radius,
+            child: Container(
+              width: radius * 2,
+              height: radius * 2,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: MyTheme.accent.withOpacity(opacity * 0.25),
+                border: Border.all(
+                  color: Colors.white.withOpacity(opacity),
+                  width: 1.8,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 }
