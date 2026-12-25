@@ -113,6 +113,11 @@ qrcode-generator = "4.1"
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { version = "0.3", features = [
     "winuser",
+    "wingdi",
+    "winbase",
+    "winnt",
+    "processthreadsapi",
+    "handleapi",
     "wincrypt",
     "shellscalingapi",
     "pdh",
