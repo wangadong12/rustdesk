@@ -5113,3 +5113,441 @@ ProcessId=10136
         assert_eq!(pids.len(), 0);
     }
 }
+
+// ===== Custom taskbar app list & switcher (ToDesk-style right rail icons) =====
+unsafe fn get_window_icon_png_base64(hwnd: winapi::shared::windef::HWND) -> String {
+    use winapi::{
+        shared::{
+            basetsd::ULONG_PTR,
+            minwindef::{DWORD, UINT},
+            windef::HICON,
+        },
+        um::{
+            handleapi::CloseHandle,
+            processthreadsapi::OpenProcess,
+            shellapi::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON},
+            winbase::QueryFullProcessImageNameW,
+            wingdi::{
+                CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
+                SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+            },
+            winnt::PROCESS_QUERY_LIMITED_INFORMATION,
+            winuser::{
+                DestroyIcon, DrawIconEx, GetClassLongPtrW, GetDC, GetWindowThreadProcessId,
+                ReleaseDC, SendMessageTimeoutW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, ICON_BIG,
+                ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG, WM_GETICON,
+            },
+        },
+    };
+
+    const SIZE: i32 = 32;
+
+    let mut hicon: HICON = null_mut();
+    let mut owned_icon = false;
+    for icon_kind in [ICON_BIG as usize, ICON_SMALL2 as usize, ICON_SMALL as usize] {
+        let mut res: ULONG_PTR = 0;
+        let ok = SendMessageTimeoutW(
+            hwnd,
+            WM_GETICON,
+            icon_kind,
+            0,
+            SMTO_ABORTIFHUNG,
+            80,
+            &mut res,
+        );
+        if ok != 0 && res != 0 {
+            hicon = res as isize as HICON;
+            break;
+        }
+    }
+    if hicon.is_null() {
+        let c = GetClassLongPtrW(hwnd, GCLP_HICON);
+        if c != 0 {
+            hicon = c as isize as HICON;
+        }
+    }
+    if hicon.is_null() {
+        let c = GetClassLongPtrW(hwnd, GCLP_HICONSM);
+        if c != 0 {
+            hicon = c as isize as HICON;
+        }
+    }
+    // Fallback for modern apps (VS Code, Chrome/Edge, WeChat, Terminal) that return null WM_GETICON:
+    // extract the executable's shell icon via process image path.
+    if hicon.is_null() {
+        let mut pid: DWORD = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 {
+            let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !hproc.is_null() {
+                let mut path_buf = [0u16; 1024];
+                let mut path_len: DWORD = path_buf.len() as DWORD;
+                let ok = QueryFullProcessImageNameW(
+                    hproc,
+                    0,
+                    path_buf.as_mut_ptr(),
+                    &mut path_len,
+                );
+                CloseHandle(hproc);
+                if ok != 0 && path_len > 0 {
+                    let mut shfi: SHFILEINFOW = mem::zeroed();
+                    let res = SHGetFileInfoW(
+                        path_buf.as_ptr(),
+                        0,
+                        &mut shfi,
+                        mem::size_of::<SHFILEINFOW>() as UINT,
+                        SHGFI_ICON | SHGFI_LARGEICON,
+                    );
+                    if res != 0 && !shfi.hIcon.is_null() {
+                        hicon = shfi.hIcon;
+                        owned_icon = true;
+                    }
+                }
+            }
+        }
+    }
+    if hicon.is_null() {
+        return String::new();
+    }
+
+    let screen_dc = GetDC(null_mut());
+    if screen_dc.is_null() {
+        if owned_icon {
+            DestroyIcon(hicon);
+        }
+        return String::new();
+    }
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    if mem_dc.is_null() {
+        ReleaseDC(null_mut(), screen_dc);
+        if owned_icon {
+            DestroyIcon(hicon);
+        }
+        return String::new();
+    }
+
+    let mut bmi: BITMAPINFO = mem::zeroed();
+    bmi.bmiHeader = BITMAPINFOHEADER {
+        biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: SIZE,
+        biHeight: -SIZE, // top-down
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: 0,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+
+    let mut bits: *mut winapi::ctypes::c_void = null_mut();
+    let hbm = CreateDIBSection(
+        mem_dc,
+        &bmi,
+        DIB_RGB_COLORS,
+        &mut bits,
+        null_mut(),
+        0,
+    );
+    if hbm.is_null() || bits.is_null() {
+        if !hbm.is_null() {
+            DeleteObject(hbm as _);
+        }
+        DeleteDC(mem_dc);
+        ReleaseDC(null_mut(), screen_dc);
+        if owned_icon {
+            DestroyIcon(hicon);
+        }
+        return String::new();
+    }
+
+    let old_obj = SelectObject(mem_dc, hbm as _);
+    let drawn = DrawIconEx(
+        mem_dc,
+        0,
+        0,
+        hicon,
+        SIZE,
+        SIZE,
+        0,
+        null_mut(),
+        DI_NORMAL as UINT,
+    );
+    GdiFlush();
+
+    let encoded = if drawn != 0 {
+        let pixel_count = (SIZE * SIZE) as usize;
+        let bgra = std::slice::from_raw_parts(bits as *const u8, pixel_count * 4);
+        let mut rgba = Vec::with_capacity(pixel_count * 4);
+        let mut any_alpha = false;
+        for chunk in bgra.chunks_exact(4) {
+            if chunk[3] != 0 {
+                any_alpha = true;
+            }
+            rgba.push(chunk[2]); // R
+            rgba.push(chunk[1]); // G
+            rgba.push(chunk[0]); // B
+            rgba.push(chunk[3]); // A
+        }
+        if !any_alpha {
+            // Legacy opaque icon fallback
+            for px in rgba.chunks_exact_mut(4) {
+                if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+                    px[3] = 255;
+                }
+            }
+        }
+        let mut png = Vec::new();
+        if repng::encode(&mut png, SIZE as u32, SIZE as u32, &rgba).is_ok() {
+            crate::common::encode64(&png)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    SelectObject(mem_dc, old_obj);
+    DeleteObject(hbm as _);
+    DeleteDC(mem_dc);
+    ReleaseDC(null_mut(), screen_dc);
+    if owned_icon {
+        DestroyIcon(hicon);
+    }
+    encoded
+}
+
+pub fn list_taskbar_apps_json() -> String {
+    use winapi::{
+        shared::{
+            minwindef::{BOOL, FALSE, LPARAM, TRUE},
+            windef::{HWND, RECT},
+        },
+        um::winuser::{
+            EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+            IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        },
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let items = &mut *(lparam as *mut Vec<serde_json::Value>);
+        if items.len() >= 20 {
+            return FALSE;
+        }
+        if IsWindowVisible(hwnd) == 0 {
+            return TRUE;
+        }
+        if !GetWindow(hwnd, GW_OWNER).is_null() {
+            return TRUE;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 && (ex_style & WS_EX_APPWINDOW) == 0 {
+            return TRUE;
+        }
+        let mut title_buf = [0u16; 256];
+        let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        if title_len <= 0 {
+            return TRUE;
+        }
+        let title = String::from_utf16_lossy(&title_buf[..title_len as usize])
+            .trim()
+            .to_owned();
+        if title.is_empty() {
+            return TRUE;
+        }
+
+        let mut class_buf = [0u16; 128];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        let class_name = if class_len > 0 {
+            String::from_utf16_lossy(&class_buf[..class_len as usize])
+        } else {
+            String::new()
+        };
+        if matches!(
+            class_name.as_str(),
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Progman"
+                | "WorkerW"
+                | "Windows.UI.Core.CoreWindow"
+        ) {
+            return TRUE;
+        }
+
+        if IsIconic(hwnd) == 0 {
+            let mut rect: RECT = mem::zeroed();
+            if GetWindowRect(hwnd, &mut rect) != 0 {
+                if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
+                    return TRUE;
+                }
+            }
+        }
+
+        let icon = get_window_icon_png_base64(hwnd);
+        let hwnd_str = (hwnd as isize as u64).to_string();
+        items.push(serde_json::json!({
+            "hwnd": hwnd_str,
+            "title": title,
+            "icon": icon,
+        }));
+        TRUE
+    }
+
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut items as *mut _ as LPARAM);
+    }
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+}
+
+pub fn activate_taskbar_app(hwnd_val: u64) {
+    use winapi::{
+        shared::windef::HWND,
+        um::winuser::{
+            BringWindowToTop, IsIconic, IsWindow, SetForegroundWindow, ShowWindow,
+            SwitchToThisWindow, SW_RESTORE,
+        },
+    };
+    let hwnd = hwnd_val as isize as HWND;
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        BringWindowToTop(hwnd);
+        if SetForegroundWindow(hwnd) == 0 {
+            SwitchToThisWindow(hwnd, 1);
+        }
+    }
+}
+
+pub fn paste_image_to_clipboard(data: &[u8]) {
+    use winapi::um::{
+        winbase::{GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        wingdi::{BITMAPINFOHEADER, BI_RGB},
+        winuser::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SendInput, SetClipboardData, CF_DIB,
+            INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
+        },
+    };
+
+    let Ok(dyn_img) = image::load_from_memory(data) else {
+        log::warn!("paste_image_to_clipboard: failed to decode image");
+        return;
+    };
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        return;
+    }
+
+    let header_size = mem::size_of::<BITMAPINFOHEADER>();
+    let pixel_bytes = (w as usize) * (h as usize) * 4;
+    let total_size = header_size + pixel_bytes;
+
+    let bmi = BITMAPINFOHEADER {
+        biSize: header_size as u32,
+        biWidth: w as i32,
+        biHeight: h as i32, // bottom-up DIB for maximum Windows app compatibility
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: pixel_bytes as u32,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+
+    let mut dib = Vec::with_capacity(total_size);
+    let header_slice =
+        unsafe { std::slice::from_raw_parts(&bmi as *const BITMAPINFOHEADER as *const u8, header_size) };
+    dib.extend_from_slice(header_slice);
+
+    let raw = rgba.as_raw();
+    let row_stride = (w as usize) * 4;
+    for y in (0..h as usize).rev() {
+        let row = &raw[y * row_stride..(y + 1) * row_stride];
+        for px in row.chunks_exact(4) {
+            let a = px[3] as u32;
+            let (r, g, b) = if a == 255 {
+                (px[0], px[1], px[2])
+            } else {
+                // Alpha-composite onto white so transparent PNGs never turn black in Paint/WeChat
+                let inv = 255 - a;
+                (
+                    ((px[0] as u32 * a + 255 * inv) / 255) as u8,
+                    ((px[1] as u32 * a + 255 * inv) / 255) as u8,
+                    ((px[2] as u32 * a + 255 * inv) / 255) as u8,
+                )
+            };
+            dib.push(b);
+            dib.push(g);
+            dib.push(r);
+            dib.push(255);
+        }
+    }
+
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, total_size);
+        if hmem.is_null() {
+            return;
+        }
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            GlobalFree(hmem);
+            return;
+        }
+        std::ptr::copy_nonoverlapping(dib.as_ptr(), ptr, total_size);
+        GlobalUnlock(hmem);
+
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        if !opened {
+            GlobalFree(hmem);
+            return;
+        }
+
+        EmptyClipboard();
+        let set_res = SetClipboardData(CF_DIB, hmem);
+        CloseClipboard();
+        if set_res.is_null() {
+            GlobalFree(hmem);
+            return;
+        }
+
+        // Trigger Ctrl+V into the currently focused window
+        let make_key = |vk: u16, up: bool| -> INPUT {
+            let mut inp: INPUT = mem::zeroed();
+            inp.type_ = INPUT_KEYBOARD;
+            *inp.u.ki_mut() = KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: 0,
+            };
+            inp
+        };
+        let mut inputs = [
+            make_key(VK_CONTROL as u16, false),
+            make_key(0x56, false), // 'V'
+            make_key(0x56, true),
+            make_key(VK_CONTROL as u16, true),
+        ];
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_mut_ptr(),
+            mem::size_of::<INPUT>() as i32,
+        );
+    }
+}
