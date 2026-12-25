@@ -6,6 +6,7 @@ on:
     branches: [custom-1.5.5]
     paths:
       - '.github/workflows/build-custom-windows.yml'
+      - 'src/platform/windows.rs'
 
 env:
   SCITER_RUST_VERSION: "1.75"
