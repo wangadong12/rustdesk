@@ -17,7 +17,9 @@ import android.content.ServiceConnection
 import android.content.ClipboardManager
 import android.os.Bundle
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -54,7 +56,16 @@ class MainActivity : FlutterActivity() {
     }
 
     private val channelTag = "mChannel"
+    private val volumeChannelTag = "org.rustdesk.custom/volume_keys"
     private val logTag = "mMainActivity"
+    private var volumeKeysChannel: MethodChannel? = null
+    private var interceptVolumeKeys = false
+    private val volumeHandler = Handler(Looper.getMainLooper())
+    private var pendingVolumeScroll: Runnable? = null
+    private var lastVolumeKeyCode = 0
+    private var lastVolumeTapTimeMs = 0L
+    private val volumeDoubleTapWindowMs = 280L
+    private val volumeSingleTapDelayMs = 230L
     private var mainService: MainService? = null
     private sealed class PendingPicker {
         data class ImportFiles(val result: MethodChannel.Result) : PendingPicker()
@@ -91,6 +102,23 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        volumeKeysChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            volumeChannelTag
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "set_intercept" -> {
+                        interceptVolumeKeys = (call.arguments as? Boolean) ?: false
+                        if (!interceptVolumeKeys) {
+                            clearPendingVolumeKeyState()
+                        }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         thread {
             try {
                 setCodecInfo()
@@ -111,7 +139,49 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun clearPendingVolumeKeyState() {
+        pendingVolumeScroll?.let { volumeHandler.removeCallbacks(it) }
+        pendingVolumeScroll = null
+        lastVolumeKeyCode = 0
+        lastVolumeTapTimeMs = 0L
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (interceptVolumeKeys &&
+            (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val dir = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
+                if (event.repeatCount > 0) {
+                    // Holding the button continuously scrolls smoothly.
+                    pendingVolumeScroll?.let { volumeHandler.removeCallbacks(it) }
+                    pendingVolumeScroll = null
+                    lastVolumeTapTimeMs = 0L
+                    volumeKeysChannel?.invokeMethod("scroll", dir)
+                } else {
+                    val now = event.eventTime
+                    if (lastVolumeKeyCode == event.keyCode &&
+                        now - lastVolumeTapTimeMs <= volumeDoubleTapWindowMs
+                    ) {
+                        // Double-tap toggles mouse / touch mode.
+                        clearPendingVolumeKeyState()
+                        volumeKeysChannel?.invokeMethod("toggle_mode", null)
+                    } else {
+                        pendingVolumeScroll?.let { volumeHandler.removeCallbacks(it) }
+                        lastVolumeKeyCode = event.keyCode
+                        lastVolumeTapTimeMs = now
+                        val runnable = Runnable {
+                            pendingVolumeScroll = null
+                            volumeKeysChannel?.invokeMethod("scroll", dir)
+                        }
+                        pendingVolumeScroll = runnable
+                        volumeHandler.postDelayed(runnable, volumeSingleTapDelayMs)
+                    }
+                }
+            }
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN &&
             KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
             // Android can drop modifier-first input when the native view has no focus.
@@ -1024,6 +1094,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         super.onStop()
+        interceptVolumeKeys = false
+        clearPendingVolumeKeyState()
         val disableFloatingWindow = FFI.getLocalOption("disable-floating-window") == "Y"
         if (!disableFloatingWindow && MainService.isReady) {
             startService(Intent(this, FloatingWindowService::class.java))
