@@ -6,32 +6,46 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart';
 
 enum ShortcutPreset { office, code }
 
 /// ToDesk-style translucent side rails for mobile remote control:
-/// - Left edge: collapsible shortcut keys with switchable presets (办公 / Code)
-///   and a temporary App Switcher panel controlled from the top menu bar.
-/// - Right edge: collapsible smooth scroll buttons / wheel track + quick mouse clicks.
+/// - Left edge (flush): collapsible shortcut keys with switchable presets (办公 / Code).
+/// - Right edge (flush): collapsible smooth scroll buttons / wheel track + Keyboard & App Switcher;
+///   tapping App Switcher swaps the right rail to icon-based app switching controls and back.
 ///
 /// Placed outside [RawTouchGestureDetectorRegion] so touches here never leak
 /// as unintended mouse clicks or pans onto the remote canvas.
 class MobileEdgeTools extends StatefulWidget {
   final FFI ffi;
+  final bool visible;
   final bool keyboardIsVisible;
   final bool leftExpanded;
   final ValueChanged<bool> onLeftExpandedChanged;
+  final bool rightExpanded;
+  final ValueChanged<bool> onRightExpandedChanged;
   final bool showAppSwitcher;
-  final VoidCallback onCloseAppSwitcher;
+  final VoidCallback onToggleAppSwitcher;
+  final VoidCallback onOpenKeyboard;
+  final VoidCallback onPastePhoneClipboard;
+  final VoidCallback onPastePhoneImage;
 
   const MobileEdgeTools({
     super.key,
     required this.ffi,
+    required this.visible,
     required this.keyboardIsVisible,
     required this.leftExpanded,
     required this.onLeftExpandedChanged,
+    required this.rightExpanded,
+    required this.onRightExpandedChanged,
     required this.showAppSwitcher,
-    required this.onCloseAppSwitcher,
+    required this.onToggleAppSwitcher,
+    required this.onOpenKeyboard,
+    required this.onPastePhoneClipboard,
+    required this.onPastePhoneImage,
   });
 
   @override
@@ -41,7 +55,6 @@ class MobileEdgeTools extends StatefulWidget {
 class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   static ShortcutPreset _lastPreset = ShortcutPreset.office;
 
-  bool _rightExpanded = true;
   ShortcutPreset _preset = _lastPreset;
 
   Timer? _scrollRepeatTimer;
@@ -49,7 +62,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   double _wheelIndicatorOffset = 0.0;
   bool _wheelDragging = false;
 
-  static const double _kRailWidth = 48.0;
+  static const double _kRailWidth = 46.0;
   static const double _kRightRailWidth = 42.0;
   static const double _kWheelStepPx = 10.0;
   static const Duration _kRepeatDelay = Duration(milliseconds: 65);
@@ -110,11 +123,6 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     HapticFeedback.lightImpact();
   }
 
-  void _tapMouse(MouseButtons button) {
-    _input.tap(button);
-    HapticFeedback.selectionClick();
-  }
-
   void _switchPreset(ShortcutPreset preset) {
     if (_preset == preset) return;
     HapticFeedback.selectionClick();
@@ -129,7 +137,8 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     final ffiModel = widget.ffi.ffiModel;
     final pi = ffiModel.pi;
 
-    if (pi.displays.isEmpty ||
+    if (!widget.visible ||
+        pi.displays.isEmpty ||
         ffiModel.viewOnly ||
         !ffiModel.keyboard ||
         ffiModel.isPeerAndroid ||
@@ -139,41 +148,36 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     }
 
     final size = MediaQuery.of(context).size;
-    final maxRailHeight = (size.height - 64.0).clamp(120.0, size.height);
-
-    final showLeftPanel = widget.showAppSwitcher || widget.leftExpanded;
+    final maxRailHeight = (size.height - 52.0).clamp(120.0, size.height);
+    final showRightPanel = widget.showAppSwitcher || widget.rightExpanded;
 
     return Stack(
       children: [
+        // Left edge flush to screen border
         Align(
           alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 4.0),
-            child: showLeftPanel
-                ? (widget.showAppSwitcher
-                    ? _buildAppSwitcherRail(maxRailHeight)
-                    : _buildLeftRail(maxRailHeight))
-                : _buildEdgeHandle(
-                    icon: Icons.keyboard_alt_outlined,
-                    tooltip: '快捷键',
-                    onTap: () => widget.onLeftExpandedChanged(true),
-                    isLeft: true,
-                  ),
-          ),
+          child: widget.leftExpanded
+              ? _buildLeftRail(maxRailHeight)
+              : _buildEdgeHandle(
+                  icon: Icons.keyboard_alt_outlined,
+                  tooltip: '快捷键',
+                  onTap: () => widget.onLeftExpandedChanged(true),
+                  isLeft: true,
+                ),
         ),
+        // Right edge flush to screen border
         Align(
           alignment: Alignment.centerRight,
-          child: Padding(
-            padding: const EdgeInsets.only(right: 4.0),
-            child: _rightExpanded
-                ? _buildRightRail(maxRailHeight)
-                : _buildEdgeHandle(
-                    icon: Icons.swap_vert,
-                    tooltip: '滚轮',
-                    onTap: () => setState(() => _rightExpanded = true),
-                    isLeft: false,
-                  ),
-          ),
+          child: showRightPanel
+              ? (widget.showAppSwitcher
+                  ? _buildAppSwitcherRail(maxRailHeight)
+                  : _buildRightRail(maxRailHeight))
+              : _buildEdgeHandle(
+                  icon: Icons.swap_vert,
+                  tooltip: '滚轮',
+                  onTap: () => widget.onRightExpandedChanged(true),
+                  isLeft: false,
+                ),
         ),
       ],
     );
@@ -193,17 +197,26 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
       child: Tooltip(
         message: tooltip,
         child: Container(
-          width: 26.0,
-          height: 48.0,
+          width: 22.0,
+          height: 46.0,
           decoration: BoxDecoration(
             color: _kPanelBg,
             borderRadius: BorderRadius.horizontal(
-              left: isLeft ? const Radius.circular(4) : const Radius.circular(12),
-              right: isLeft ? const Radius.circular(12) : const Radius.circular(4),
+              left: isLeft ? Radius.zero : const Radius.circular(11),
+              right: isLeft ? const Radius.circular(11) : Radius.zero,
             ),
-            border: Border.all(color: _kBorderColor, width: 0.8),
+            border: Border(
+              top: const BorderSide(color: _kBorderColor, width: 0.8),
+              bottom: const BorderSide(color: _kBorderColor, width: 0.8),
+              left: isLeft
+                  ? BorderSide.none
+                  : const BorderSide(color: _kBorderColor, width: 0.8),
+              right: isLeft
+                  ? const BorderSide(color: _kBorderColor, width: 0.8)
+                  : BorderSide.none,
+            ),
           ),
-          child: Icon(icon, color: Colors.white.withOpacity(0.9), size: 16.0),
+          child: Icon(icon, color: Colors.white.withOpacity(0.92), size: 15.0),
         ),
       ),
     );
@@ -212,6 +225,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   Widget _buildRailContainer({
     required Widget child,
     required double maxHeight,
+    required bool isLeft,
     double width = _kRailWidth,
   }) {
     return ConstrainedBox(
@@ -222,13 +236,28 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
       child: Container(
         decoration: BoxDecoration(
           color: _kPanelBg,
-          borderRadius: BorderRadius.circular(12.0),
-          border: Border.all(color: _kBorderColor, width: 0.8),
+          borderRadius: BorderRadius.horizontal(
+            left: isLeft ? Radius.zero : const Radius.circular(11.0),
+            right: isLeft ? const Radius.circular(11.0) : Radius.zero,
+          ),
+          border: Border(
+            top: const BorderSide(color: _kBorderColor, width: 0.8),
+            bottom: const BorderSide(color: _kBorderColor, width: 0.8),
+            left: isLeft
+                ? BorderSide.none
+                : const BorderSide(color: _kBorderColor, width: 0.8),
+            right: isLeft
+                ? const BorderSide(color: _kBorderColor, width: 0.8)
+                : BorderSide.none,
+          ),
         ),
         child: Material(
           type: MaterialType.transparency,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(12.0),
+            borderRadius: BorderRadius.horizontal(
+              left: isLeft ? Radius.zero : const Radius.circular(11.0),
+              right: isLeft ? const Radius.circular(11.0) : Radius.zero,
+            ),
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 3.0),
               child: child,
@@ -244,7 +273,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     required VoidCallback onTap,
     bool active = false,
     double width = _kRailWidth - 6.0,
-    double height = 28.0,
+    double height = 27.0,
     Color? accentBg,
   }) {
     return Padding(
@@ -285,6 +314,47 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     );
   }
 
+  Widget _buildIconActionButton({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    double width = _kRightRailWidth - 6.0,
+    double height = 32.0,
+    bool active = false,
+    Color? accentBg,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.0),
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(7.0),
+          onTap: () {
+            _stopScrollRepeat();
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Container(
+            width: width,
+            height: height,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: active
+                  ? (accentBg ?? MyTheme.accent80)
+                  : Colors.white.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(7.0),
+              border: Border.all(
+                color: active ? (accentBg ?? MyTheme.accent) : Colors.white12,
+                width: 0.7,
+              ),
+            ),
+            child: Icon(icon, color: Colors.white, size: 18.0),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCollapseButton({
     required IconData icon,
     required VoidCallback onTap,
@@ -299,7 +369,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
       },
       child: Container(
         width: width,
-        height: 22.0,
+        height: 21.0,
         alignment: Alignment.center,
         child: Icon(icon, color: Colors.white70, size: 15.0),
       ),
@@ -332,7 +402,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
       onTap: () => _switchPreset(preset),
       child: Container(
         width: _kRailWidth - 11.0,
-        height: 21.0,
+        height: 20.0,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: selected ? MyTheme.accent : Colors.transparent,
@@ -499,6 +569,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
 
     return _buildRailContainer(
       maxHeight: maxHeight,
+      isLeft: true,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -510,6 +581,16 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildModifierButtons(isMac),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
+          _buildKeyButton(
+            label: '手机贴',
+            active: true,
+            onTap: widget.onPastePhoneClipboard,
+          ),
+          _buildKeyButton(
+            label: '贴图',
+            active: true,
+            onTap: widget.onPastePhoneImage,
+          ),
           ...(_preset == ShortcutPreset.office
               ? _buildOfficeKeys(isMac, isWin)
               : _buildCodeKeys(isMac)),
@@ -518,6 +599,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     );
   }
 
+  /// Real remote Windows taskbar app icons + fallback switcher replacing the right scroll rail.
   Widget _buildAppSwitcherRail(double maxHeight) {
     final platform = widget.ffi.ffiModel.pi.platform;
     final isMac = platform == kPeerPlatformMacOS;
@@ -525,74 +607,125 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
 
     return _buildRailContainer(
       maxHeight: maxHeight,
-      width: 54.0,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildCollapseButton(
-            icon: Icons.close,
-            width: 48.0,
-            onTap: widget.onCloseAppSwitcher,
-          ),
-          const Padding(
-            padding: EdgeInsets.only(bottom: 3.0),
-            child: Text(
-              '切换应用',
-              style: TextStyle(color: Colors.white70, fontSize: 9.0),
-            ),
-          ),
-          const Divider(color: Colors.white24, height: 5.0, thickness: 0.5),
-          _buildKeyButton(
-            label: '任务视图',
-            width: 48.0,
-            height: 34.0,
-            active: true,
-            onTap: () => isMac
-                ? _sendCombo(ctrl: true, key: 'VK_UP')
-                : _sendCombo(command: true, key: 'VK_TAB'),
-          ),
-          _buildKeyButton(
-            label: '上一个',
-            width: 48.0,
-            height: 32.0,
-            onTap: () => _sendCombo(
-                alt: !isMac, command: isMac, shift: true, key: 'VK_TAB'),
-          ),
-          _buildKeyButton(
-            label: '下一个',
-            width: 48.0,
-            height: 32.0,
-            onTap: () => _sendCombo(alt: !isMac, command: isMac, key: 'VK_TAB'),
-          ),
-          if (isWin) ...[
-            const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-            _buildKeyButton(
-              label: '显示桌面',
-              width: 48.0,
-              height: 32.0,
-              onTap: () => _sendCombo(command: true, key: 'VK_D'),
-            ),
-            _buildKeyButton(
-              label: '任务管理',
-              width: 48.0,
-              height: 32.0,
+      isLeft: false,
+      width: _kRightRailWidth,
+      child: Obx(() {
+        final apps = widget.ffi.ffiModel.taskbarApps;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildIconActionButton(
+              icon: Icons.refresh_rounded,
+              tooltip: '刷新应用列表',
+              height: 26.0,
               onTap: () =>
-                  _sendCombo(ctrl: true, shift: true, key: 'VK_ESCAPE'),
+                  bind.sessionListTaskbarApps(sessionId: widget.ffi.sessionId),
+            ),
+            const Divider(color: Colors.white24, height: 5.0, thickness: 0.5),
+            if (apps.isNotEmpty) ...[
+              for (final app in apps)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2.0),
+                  child: Tooltip(
+                    message: app.title,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(7.0),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        bind.sessionActivateTaskbarApp(
+                          sessionId: widget.ffi.sessionId,
+                          hwnd: app.hwnd,
+                        );
+                      },
+                      child: Container(
+                        width: _kRightRailWidth - 6.0,
+                        height: 32.0,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.10),
+                          borderRadius: BorderRadius.circular(7.0),
+                          border: Border.all(color: Colors.white12, width: 0.7),
+                        ),
+                        child: app.iconBytes != null
+                            ? Image.memory(
+                                app.iconBytes!,
+                                width: 22.0,
+                                height: 22.0,
+                                fit: BoxFit.contain,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, __, ___) => const Icon(
+                                  Icons.window_rounded,
+                                  color: Colors.white,
+                                  size: 18.0,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.window_rounded,
+                                color: Colors.white,
+                                size: 18.0,
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+            ] else ...[
+              // Graceful fallback when peer is non-Windows or still running stock RustDesk.
+              _buildIconActionButton(
+                icon: Icons.grid_view_rounded,
+                tooltip: '任务视图',
+                active: true,
+                onTap: () => isMac
+                    ? _sendCombo(ctrl: true, key: 'VK_UP')
+                    : _sendCombo(command: true, key: 'VK_TAB'),
+              ),
+              _buildIconActionButton(
+                icon: Icons.skip_previous_rounded,
+                tooltip: '上一个应用',
+                onTap: () => _sendCombo(
+                    alt: !isMac, command: isMac, shift: true, key: 'VK_TAB'),
+              ),
+              _buildIconActionButton(
+                icon: Icons.skip_next_rounded,
+                tooltip: '下一个应用',
+                onTap: () =>
+                    _sendCombo(alt: !isMac, command: isMac, key: 'VK_TAB'),
+              ),
+              if (isWin) ...[
+                _buildIconActionButton(
+                  icon: Icons.desktop_windows_rounded,
+                  tooltip: '显示桌面',
+                  onTap: () => _sendCombo(command: true, key: 'VK_D'),
+                ),
+                _buildIconActionButton(
+                  icon: Icons.monitor_heart_outlined,
+                  tooltip: '任务管理器',
+                  onTap: () =>
+                      _sendCombo(ctrl: true, shift: true, key: 'VK_ESCAPE'),
+                ),
+              ],
+            ],
+            const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
+            _buildIconActionButton(
+              icon: Icons.close_rounded,
+              tooltip: isMac ? '退出应用' : '关闭当前窗口',
+              active: true,
+              accentBg: const Color(0xB3D94646),
+              height: 28.0,
+              onTap: () => isMac
+                  ? _sendCombo(command: true, key: 'VK_Q')
+                  : _sendCombo(alt: true, key: 'VK_F4'),
+            ),
+            // Tap again to restore the right scroll wheel rail.
+            _buildIconActionButton(
+              icon: Icons.keyboard_return_rounded,
+              tooltip: '返回滚轮',
+              active: true,
+              height: 28.0,
+              onTap: widget.onToggleAppSwitcher,
             ),
           ],
-          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-          _buildKeyButton(
-            label: isMac ? '⌘Q' : '关闭窗口',
-            width: 48.0,
-            height: 30.0,
-            active: true,
-            accentBg: const Color(0xB3D94646),
-            onTap: () => isMac
-                ? _sendCombo(command: true, key: 'VK_Q')
-                : _sendCombo(alt: true, key: 'VK_F4'),
-          ),
-        ],
-      ),
+        );
+      }),
     );
   }
 
@@ -639,7 +772,6 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
         });
         _wheelAccum += dy;
         while (_wheelAccum.abs() >= _kWheelStepPx) {
-          // Pull up (dy < 0) -> scroll up (1); pull down (dy > 0) -> scroll down (-1).
           final stepDir = _wheelAccum < 0 ? 1 : -1;
           _input.scroll(stepDir);
           _wheelAccum += _wheelAccum < 0 ? _kWheelStepPx : -_kWheelStepPx;
@@ -714,6 +846,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   Widget _buildRightRail(double maxHeight) {
     return _buildRailContainer(
       maxHeight: maxHeight,
+      isLeft: false,
       width: _kRightRailWidth,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -721,7 +854,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
           _buildCollapseButton(
             icon: Icons.chevron_right,
             width: _kRightRailWidth - 6.0,
-            onTap: () => setState(() => _rightExpanded = false),
+            onTap: () => widget.onRightExpandedChanged(false),
           ),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildScrollRepeatButton(
@@ -733,16 +866,18 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
             icon: Icons.keyboard_arrow_down,
             direction: -1,
           ),
-          const Divider(color: Colors.white24, height: 8.0, thickness: 0.5),
-          _buildKeyButton(
-            label: '左键',
-            width: _kRightRailWidth - 6.0,
-            onTap: () => _tapMouse(MouseButtons.left),
+          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
+          // Replaced 左键 / 右键 with Keyboard + App Switcher buttons
+          _buildIconActionButton(
+            icon: Icons.keyboard_alt_outlined,
+            tooltip: '调用键盘',
+            onTap: widget.onOpenKeyboard,
           ),
-          _buildKeyButton(
-            label: '右键',
-            width: _kRightRailWidth - 6.0,
-            onTap: () => _tapMouse(MouseButtons.right),
+          _buildIconActionButton(
+            icon: Icons.apps_rounded,
+            tooltip: '显示应用',
+            active: widget.showAppSwitcher,
+            onTap: widget.onToggleAppSwitcher,
           ),
         ],
       ),
