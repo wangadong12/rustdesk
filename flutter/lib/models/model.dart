@@ -104,7 +104,20 @@ class CachedPeerData {
   }
 }
 
+class TaskbarAppItem {
+  final String hwnd;
+  final String title;
+  final Uint8List? iconBytes;
+
+  TaskbarAppItem({
+    required this.hwnd,
+    required this.title,
+    this.iconBytes,
+  });
+}
+
 class FfiModel with ChangeNotifier {
+  final RxList<TaskbarAppItem> taskbarApps = <TaskbarAppItem>[].obs;
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   int? lastUserDisplay;
@@ -364,6 +377,37 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'chat_client_mode') {
         parent.target?.chatModel
             .receive(ChatModel.clientModeID, evt['text'] ?? '');
+      } else if (name == 'taskbar_apps') {
+        try {
+          final raw = evt['data'] as String? ?? '[]';
+          final list = json.decode(raw) as List<dynamic>;
+          final parsed = <TaskbarAppItem>[];
+          for (final item in list) {
+            if (item is Map) {
+              final hwnd = item['hwnd']?.toString() ?? '';
+              final title = item['title']?.toString() ?? '';
+              final iconB64 = item['icon']?.toString() ?? '';
+              Uint8List? iconBytes;
+              if (iconB64.isNotEmpty) {
+                try {
+                  iconBytes = base64Decode(iconB64);
+                } catch (_) {
+                  iconBytes = null;
+                }
+              }
+              if (hwnd.isNotEmpty) {
+                parsed.add(TaskbarAppItem(
+                  hwnd: hwnd,
+                  title: title,
+                  iconBytes: iconBytes,
+                ));
+              }
+            }
+          }
+          taskbarApps.assignAll(parsed);
+        } catch (e) {
+          debugPrint('Failed to parse taskbar_apps: $e');
+        }
       } else if (name == 'chat_server_mode') {
         parent.target?.chatModel
             .receive(int.parse(evt['id'] as String), evt['text'] ?? '');
