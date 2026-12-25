@@ -115,6 +115,21 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "set_cutout_fullscreen" -> {
+                        val enable = (call.arguments as? Boolean) ?: false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            runOnUiThread {
+                                val lp = window.attributes
+                                lp.layoutInDisplayCutoutMode = if (enable) {
+                                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                                } else {
+                                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                                }
+                                window.attributes = lp
+                            }
+                        }
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -164,9 +179,14 @@ class MainActivity : FlutterActivity() {
                     if (lastVolumeKeyCode == event.keyCode &&
                         now - lastVolumeTapTimeMs <= volumeDoubleTapWindowMs
                     ) {
-                        // Double-tap toggles mouse / touch mode.
+                        // Double-tap Volume+ toggles mouse/touch mode; Volume- toggles lock canvas.
                         clearPendingVolumeKeyState()
-                        volumeKeysChannel?.invokeMethod("toggle_mode", null)
+                        val action = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                            "toggle_mode"
+                        } else {
+                            "toggle_lock_canvas"
+                        }
+                        volumeKeysChannel?.invokeMethod(action, null)
                     } else {
                         pendingVolumeScroll?.let { volumeHandler.removeCallbacks(it) }
                         lastVolumeKeyCode = event.keyCode
