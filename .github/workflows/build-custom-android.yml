@@ -87,7 +87,12 @@ jobs:
       - name: Patch Flutter
         run: |
           cd $(dirname $(dirname $(which flutter)))
-          git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          PATCH="${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          if git apply --check "$PATCH" 2>/dev/null; then
+            git apply "$PATCH"
+          else
+            echo "Flutter dropdown patch already applied (cached SDK)."
+          fi
 
       - name: Get Flutter packages
         working-directory: flutter
@@ -173,30 +178,48 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Install Flutter
+        id: flutter
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
           channel: "stable"
           flutter-version: ${{ env.FLUTTER_VERSION }}
           architecture: x64
 
-      - name: Replace engine with rustdesk custom flutter engine
+      - name: Ensure Flutter bin on PATH
+        shell: pwsh
         run: |
-          flutter precache --windows
+          $root = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
+          if (-not $root) { $root = "C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64" }
+          Write-Host "Flutter root: $root"
+          "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "FLUTTER_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & "$root\bin\flutter.bat" --version
+
+      - name: Replace engine with rustdesk custom flutter engine
+        shell: pwsh
+        run: |
+          $root = $env:FLUTTER_ROOT
+          & "$root\bin\flutter.bat" precache --windows
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
           if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
-          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
-          mv -Force windows-x64-release/* C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release -Force
+          Copy-Item -Path "windows-x64-release\*" -Destination "$root\bin\cache\artifacts\engine\windows-x64-release\" -Recurse -Force
 
       - name: Patch Flutter
         shell: bash
         run: |
-          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
-          cd $(dirname $(dirname $(which flutter)))
-          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+          PATCH="${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          cd "$FLUTTER_ROOT"
+          if git apply --check "$PATCH" 2>/dev/null; then
+            git apply "$PATCH"
+          else
+            echo "Flutter dropdown patch already applied."
+          fi
 
       - name: Get Flutter packages
         working-directory: flutter
-        run: flutter pub get --enforce-lockfile
+        shell: pwsh
+        run: "& \"$env:FLUTTER_ROOT\\bin\\flutter.bat\" pub get --enforce-lockfile"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
