@@ -92,7 +92,9 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
           if (onOneFingerPanEnd != null) {
             onOneFingerPanEnd!(_getDragEndDetails(d));
           }
-          break;
+          // Reset immediately so fast consecutive swipes/scrolls are never stalled.
+          _currentState = GestureState.none;
+          return;
         case GestureState.twoFingerScale:
           debugPrint("TwoFingerState.scale onEnd");
           if (onTwoFingerScaleEnd != null) {
@@ -114,14 +116,12 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
         default:
           break;
       }
-      _debounceTimer = Timer(Duration(milliseconds: 200), () {
+      _debounceTimer = Timer(const Duration(milliseconds: 80), () {
         _currentState = GestureState.none;
       });
     };
   }
 
-  // FIXME: This debounce logic is not working properly.
-  // If we move our finger very fast, we won't be able to detect the "oneFingerPan" event sometimes.
   void onOneFingerStartDebounce(ScaleUpdateDetails d) {
     start(ScaleUpdateDetails d) {
       _currentState = GestureState.oneFingerPan;
@@ -132,7 +132,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
     }
 
     if (_currentState != GestureState.none) {
-      _debounceTimer = Timer(Duration(milliseconds: 200), () {
+      _debounceTimer = Timer(const Duration(milliseconds: 80), () {
         start(d);
         debugPrint("debounce start oneFingerPan");
       });
@@ -430,7 +430,7 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
   }
 
   void _startFirstTapUpTimer() {
-    _firstTapUpTimer ??= Timer(kDoubleTapTimeout, _reset);
+    _firstTapUpTimer ??= Timer(const Duration(milliseconds: 200), _reset);
   }
 
   void _startSecondTapDownTimer() {

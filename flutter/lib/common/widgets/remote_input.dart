@@ -118,7 +118,7 @@ class _RawTouchGestureDetectorRegionState
   Offset _dragAccum = Offset.zero;
   _MobileDragAxis _dragAxis = _MobileDragAxis.none;
   double _touchScrollAccum = 0.0;
-  static const double _kAxisLockThresholdPx = 8.0;
+  static const double _kAxisLockThresholdPx = 3.5;
   static const double _kTouchScrollStepPx = 14.0;
 
   bool get _useTouchAxisSelectAndScroll =>
@@ -650,6 +650,14 @@ class _RawTouchGestureDetectorRegionState
         };
 
   makeGestures(BuildContext context) {
+    // In mobile touch mode on desktop peers, bypass DoubleTap & HoldTapMove
+    // arena holds (300ms each) so single taps fire immediately on finger-up;
+    // Windows natively handles double-clicks from two rapid single clicks,
+    // while horizontal drag already selects text and vertical drag scrolls.
+    final fastTouchTap = isMobile &&
+        ffiModel.touchMode &&
+        !ffiModel.isPeerAndroid &&
+        !widget.isCamera;
     return <Type, GestureRecognizerFactory>{
       // Official
       TapGestureRecognizer:
@@ -660,13 +668,14 @@ class _RawTouchGestureDetectorRegionState
           ..onTapUp = onTapUp
           ..onTap = onTap;
       }),
-      DoubleTapGestureRecognizer:
-          GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
-              () => DoubleTapGestureRecognizer(), (instance) {
-        instance
-          ..onDoubleTapDown = onDoubleTapDown
-          ..onDoubleTap = onDoubleTap;
-      }),
+      if (!fastTouchTap)
+        DoubleTapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
+                () => DoubleTapGestureRecognizer(), (instance) {
+          instance
+            ..onDoubleTapDown = onDoubleTapDown
+            ..onDoubleTap = onDoubleTap;
+        }),
       LongPressGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(), (instance) {
@@ -677,14 +686,15 @@ class _RawTouchGestureDetectorRegionState
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
       }),
       // Customized
-      HoldTapMoveGestureRecognizer:
-          GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
-              () => HoldTapMoveGestureRecognizer(),
-              (instance) => instance
-                ..onHoldDragStart = onHoldDragStart
-                ..onHoldDragUpdate = onHoldDragUpdate
-                ..onHoldDragCancel = onHoldDragCancel
-                ..onHoldDragEnd = onHoldDragEnd),
+      if (!fastTouchTap)
+        HoldTapMoveGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
+                () => HoldTapMoveGestureRecognizer(),
+                (instance) => instance
+                  ..onHoldDragStart = onHoldDragStart
+                  ..onHoldDragUpdate = onHoldDragUpdate
+                  ..onHoldDragCancel = onHoldDragCancel
+                  ..onHoldDragEnd = onHoldDragEnd),
       DoubleFinerTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
               () => DoubleFinerTapGestureRecognizer(), (instance) {
