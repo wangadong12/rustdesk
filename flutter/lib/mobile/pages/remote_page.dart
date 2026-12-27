@@ -750,7 +750,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ? FABLocation(
                   FloatingActionButtonLocation.endFloat,
                   0,
-                  -(keyboardInset > 0 ? keyboardInset + 56 : 35),
+                  -(keyboardInset > 0 ? keyboardInset + 56.0 : 35.0),
                 )
               : null,
           floatingActionButton: !showActionButton
@@ -1196,7 +1196,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         Positioned(
           left: 0,
           right: 0,
-          top: placeKeysAtBottom ? null : 0,
+          top: placeKeysAtBottom ? null : 0.0,
           bottom: placeKeysAtBottom ? keysBottom : null,
           child: KeyHelpTools(
             keyboardIsVisible: kbVisible,
