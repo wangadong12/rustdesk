@@ -58,6 +58,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   ShortcutPreset _preset = _lastPreset;
 
   Timer? _scrollRepeatTimer;
+  int _wheelEdgeHoldDir = 0;
   double _wheelAccum = 0.0;
   double _wheelIndicatorOffset = 0.0;
   bool _wheelDragging = false;
@@ -78,7 +79,9 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   }
 
   void _startScrollRepeat(int dir) {
+    if (_wheelEdgeHoldDir == dir && _scrollRepeatTimer != null) return;
     _stopScrollRepeat();
+    _wheelEdgeHoldDir = dir;
     _input.scroll(dir);
     HapticFeedback.selectionClick();
     _scrollRepeatTimer = Timer.periodic(_kRepeatDelay, (_) {
@@ -93,6 +96,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   void _stopScrollRepeat() {
     _scrollRepeatTimer?.cancel();
     _scrollRepeatTimer = null;
+    _wheelEdgeHoldDir = 0;
   }
 
   void _sendCombo({
@@ -464,18 +468,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     return [
       _buildKeyButton(label: 'Esc', onTap: () => _sendKey('VK_ESCAPE')),
       _buildKeyButton(label: 'Tab', onTap: () => _sendKey('VK_TAB')),
-      _buildKeyButton(label: '退格', onTap: () => _sendKey('VK_BACK')),
-      _buildKeyButton(label: 'Del', onTap: () => _sendKey('VK_DELETE')),
-      _buildKeyButton(label: 'Enter', onTap: () => _sendKey('VK_ENTER')),
       const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-      _buildKeyButton(
-        label: isMac ? '⌘C' : '^C',
-        onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_C'),
-      ),
-      _buildKeyButton(
-        label: isMac ? '⌘V' : '^V',
-        onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_V'),
-      ),
       _buildKeyButton(
         label: isMac ? '⌘X' : '^X',
         onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_X'),
@@ -525,14 +518,6 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
       _buildKeyButton(label: '→', onTap: () => _sendKey('VK_RIGHT')),
       const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
       _buildKeyButton(
-        label: '^C',
-        onTap: () => _sendCombo(ctrl: true, key: 'VK_C'),
-      ),
-      _buildKeyButton(
-        label: isMac ? '⌘V' : '^V',
-        onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_V'),
-      ),
-      _buildKeyButton(
         label: isMac ? '⌘S' : '^S',
         onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_S'),
       ),
@@ -579,7 +564,27 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
           ),
           _buildPresetToggle(),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-          _buildModifierButtons(isMac),
+          // Always-visible common keys at the top in both 办公 & Code presets.
+          _buildKeyButton(
+            label: '复制',
+            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_C'),
+          ),
+          _buildKeyButton(
+            label: '粘贴',
+            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_V'),
+          ),
+          _buildKeyButton(
+            label: '回车',
+            onTap: () => _sendKey('VK_ENTER'),
+          ),
+          _buildKeyButton(
+            label: '退格',
+            onTap: () => _sendKey('VK_BACK'),
+          ),
+          _buildKeyButton(
+            label: '删除',
+            onTap: () => _sendKey('VK_DELETE'),
+          ),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildKeyButton(
             label: '手机贴',
@@ -591,6 +596,9 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
             active: true,
             onTap: widget.onPastePhoneImage,
           ),
+          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
+          _buildModifierButtons(isMac),
+          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           ...(_preset == ShortcutPreset.office
               ? _buildOfficeKeys(isMac, isWin)
               : _buildCodeKeys(isMac)),
@@ -729,32 +737,22 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     );
   }
 
-  Widget _buildScrollRepeatButton({
-    required IconData icon,
-    required int direction,
-  }) {
-    return Listener(
-      onPointerDown: (_) => _startScrollRepeat(direction),
-      onPointerUp: (_) => _stopScrollRepeat(),
-      onPointerCancel: (_) => _stopScrollRepeat(),
-      child: Container(
-        width: _kRightRailWidth - 6.0,
-        height: 34.0,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.10),
-          borderRadius: BorderRadius.circular(8.0),
-          border: Border.all(color: Colors.white12, width: 0.7),
-        ),
-        child: Icon(icon, color: Colors.white, size: 22.0),
-      ),
-    );
-  }
-
   Widget _buildWheelTrack() {
-    const double trackHeight = 104.0;
-    const double thumbHeight = 28.0;
+    const double trackHeight = 148.0;
+    const double thumbHeight = 32.0;
     const double maxOffset = (trackHeight - thumbHeight) / 2.0;
+    const double edgeHoldThreshold = maxOffset * 0.72;
+
+    void resetWheel() {
+      _stopScrollRepeat();
+      _wheelAccum = 0.0;
+      if (mounted) {
+        setState(() {
+          _wheelDragging = false;
+          _wheelIndicatorOffset = 0.0;
+        });
+      }
+    }
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -766,10 +764,24 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
       },
       onVerticalDragUpdate: (details) {
         final dy = details.delta.dy;
+        final nextOffset =
+            (_wheelIndicatorOffset + dy * 0.85).clamp(-maxOffset, maxOffset);
         setState(() {
-          _wheelIndicatorOffset =
-              (_wheelIndicatorOffset + dy * 0.6).clamp(-maxOffset, maxOffset);
+          _wheelIndicatorOffset = nextOffset;
         });
+        // Holding at the top/bottom end continuously scrolls up/down.
+        if (nextOffset <= -edgeHoldThreshold) {
+          _wheelAccum = 0.0;
+          _startScrollRepeat(1);
+          return;
+        } else if (nextOffset >= edgeHoldThreshold) {
+          _wheelAccum = 0.0;
+          _startScrollRepeat(-1);
+          return;
+        }
+        if (_wheelEdgeHoldDir != 0) {
+          _stopScrollRepeat();
+        }
         _wheelAccum += dy;
         while (_wheelAccum.abs() >= _kWheelStepPx) {
           final stepDir = _wheelAccum < 0 ? 1 : -1;
@@ -777,20 +789,8 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
           _wheelAccum += _wheelAccum < 0 ? _kWheelStepPx : -_kWheelStepPx;
         }
       },
-      onVerticalDragEnd: (_) {
-        _wheelAccum = 0.0;
-        setState(() {
-          _wheelDragging = false;
-          _wheelIndicatorOffset = 0.0;
-        });
-      },
-      onVerticalDragCancel: () {
-        _wheelAccum = 0.0;
-        setState(() {
-          _wheelDragging = false;
-          _wheelIndicatorOffset = 0.0;
-        });
-      },
+      onVerticalDragEnd: (_) => resetWheel(),
+      onVerticalDragCancel: resetWheel,
       child: Container(
         width: _kRightRailWidth - 6.0,
         height: trackHeight,
@@ -808,15 +808,33 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
         child: Stack(
           alignment: Alignment.center,
           children: [
+            Positioned(
+              top: 4.0,
+              child: Icon(
+                Icons.keyboard_arrow_up,
+                size: 16.0,
+                color: _wheelEdgeHoldDir == 1 ? MyTheme.accent : Colors.white54,
+              ),
+            ),
             Column(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              mainAxisSize: MainAxisSize.min,
               children: List.generate(
                 5,
                 (_) => Container(
                   width: 14.0,
                   height: 1.0,
+                  margin: const EdgeInsets.symmetric(vertical: 7.0),
                   color: Colors.white24,
                 ),
+              ),
+            ),
+            Positioned(
+              bottom: 4.0,
+              child: Icon(
+                Icons.keyboard_arrow_down,
+                size: 16.0,
+                color:
+                    _wheelEdgeHoldDir == -1 ? MyTheme.accent : Colors.white54,
               ),
             ),
             Transform.translate(
@@ -825,10 +843,12 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
                 width: 24.0,
                 height: thumbHeight,
                 decoration: BoxDecoration(
-                  color: _wheelDragging
+                  color: _wheelEdgeHoldDir != 0
                       ? MyTheme.accent
-                      : Colors.white.withOpacity(0.32),
-                  borderRadius: BorderRadius.circular(6.0),
+                      : (_wheelDragging
+                          ? MyTheme.accent.withOpacity(0.85)
+                          : Colors.white.withOpacity(0.32)),
+                  borderRadius: BorderRadius.circular(7.0),
                 ),
                 child: const Icon(
                   Icons.drag_handle,
@@ -857,17 +877,8 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
             onTap: () => widget.onRightExpandedChanged(false),
           ),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-          _buildScrollRepeatButton(
-            icon: Icons.keyboard_arrow_up,
-            direction: 1,
-          ),
           _buildWheelTrack(),
-          _buildScrollRepeatButton(
-            icon: Icons.keyboard_arrow_down,
-            direction: -1,
-          ),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-          // Replaced 左键 / 右键 with Keyboard + App Switcher buttons
           _buildIconActionButton(
             icon: Icons.keyboard_alt_outlined,
             tooltip: '调用键盘',
