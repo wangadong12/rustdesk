@@ -750,13 +750,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ? FABLocation(
                   FloatingActionButtonLocation.endFloat,
                   0,
-                  -(keyboardInset > 0 ? keyboardInset + 56.0 : 35.0),
+                  -(keyboardInset > 0 ? keyboardInset + 28.0 : 20.0),
                 )
               : null,
           floatingActionButton: !showActionButton
               ? null
               : FloatingActionButton(
-                  mini: !keyboardIsVisible,
+                  mini: true,
                   child: Icon(
                     Icons.expand_more,
                     color: Colors.white,
@@ -1201,6 +1201,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           child: KeyHelpTools(
             keyboardIsVisible: kbVisible,
             showGestureHelp: _showGestureHelp,
+            isAtBottom: placeKeysAtBottom,
           ),
         ),
         if (showCursor) CursorPaint(widget.id),
@@ -1495,12 +1496,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 class KeyHelpTools extends StatefulWidget {
   final bool keyboardIsVisible;
   final bool showGestureHelp;
+  final bool isAtBottom;
 
   /// need to show by external request, etc [keyboardIsVisible] or [changeTouchMode]
   bool get requestShow => keyboardIsVisible || showGestureHelp;
 
-  KeyHelpTools(
-      {required this.keyboardIsVisible, required this.showGestureHelp});
+  KeyHelpTools({
+    required this.keyboardIsVisible,
+    required this.showGestureHelp,
+    this.isAtBottom = false,
+  });
 
   @override
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
@@ -1537,6 +1542,14 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   }
 
   _updateRect() {
+    // When KeyHelpTools is docked at the bottom (portrait or above keyboard),
+    // report Rect.zero so CanvasModel.getAdjustY() stays 0 and never shoves
+    // the remote desktop downward off-screen into a black void.
+    if (widget.isAtBottom) {
+      gFFI.cursorModel
+          .keyHelpToolsVisibilityChanged(Rect.zero, widget.keyboardIsVisible);
+      return;
+    }
     RenderObject? renderObject = _key.currentContext?.findRenderObject();
     if (renderObject == null) {
       return;
@@ -1545,7 +1558,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       final size = renderObject.size;
       Offset pos = renderObject.localToGlobal(Offset.zero);
       gFFI.cursorModel.keyHelpToolsVisibilityChanged(
-          Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height),
+          Rect.fromLTWH(pos.dx, 0, size.width, size.height),
           widget.keyboardIsVisible);
     }
   }
