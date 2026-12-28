@@ -564,28 +564,6 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
           ),
           _buildPresetToggle(),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-          // Always-visible common keys at the top in both 办公 & Code presets.
-          _buildKeyButton(
-            label: '复制',
-            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_C'),
-          ),
-          _buildKeyButton(
-            label: '粘贴',
-            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_V'),
-          ),
-          _buildKeyButton(
-            label: '回车',
-            onTap: () => _sendKey('VK_ENTER'),
-          ),
-          _buildKeyButton(
-            label: '退格',
-            onTap: () => _sendKey('VK_BACK'),
-          ),
-          _buildKeyButton(
-            label: '删除',
-            onTap: () => _sendKey('VK_DELETE'),
-          ),
-          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildKeyButton(
             label: '手机贴',
             active: true,
@@ -608,138 +586,195 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   }
 
   /// Real remote Windows taskbar app icons + fallback switcher replacing the right scroll rail.
+  /// The Return button is pinned at the top outside the scrollable icon list so
+  /// you never have to scroll to the bottom to return to the scroll rail.
   Widget _buildAppSwitcherRail(double maxHeight) {
     final platform = widget.ffi.ffiModel.pi.platform;
     final isMac = platform == kPeerPlatformMacOS;
     final isWin = platform == kPeerPlatformWindows;
 
-    return _buildRailContainer(
-      maxHeight: maxHeight,
-      isLeft: false,
-      width: _kRightRailWidth,
-      child: Obx(() {
-        final apps = widget.ffi.ffiModel.taskbarApps;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _buildIconActionButton(
-              icon: Icons.refresh_rounded,
-              tooltip: '刷新应用列表',
-              height: 26.0,
-              onTap: () =>
-                  bind.sessionListTaskbarApps(sessionId: widget.ffi.sessionId),
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: _kRightRailWidth,
+        maxHeight: maxHeight,
+      ),
+      child: Container(
+        decoration: const BoxDecoration(
+          color: _kPanelBg,
+          borderRadius: BorderRadius.horizontal(
+            left: Radius.circular(11.0),
+            right: Radius.zero,
+          ),
+          border: Border(
+            top: BorderSide(color: _kBorderColor, width: 0.8),
+            bottom: BorderSide(color: _kBorderColor, width: 0.8),
+            left: BorderSide(color: _kBorderColor, width: 0.8),
+            right: BorderSide.none,
+          ),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: ClipRRect(
+            borderRadius: const BorderRadius.horizontal(
+              left: Radius.circular(11.0),
+              right: Radius.zero,
             ),
-            const Divider(color: Colors.white24, height: 5.0, thickness: 0.5),
-            if (apps.isNotEmpty) ...[
-              for (final app in apps)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2.0),
-                  child: Tooltip(
-                    message: app.title,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(7.0),
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        bind.sessionActivateTaskbarApp(
-                          sessionId: widget.ffi.sessionId,
-                          hwnd: app.hwnd,
-                        );
-                      },
-                      child: Container(
-                        width: _kRightRailWidth - 6.0,
-                        height: 32.0,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.10),
-                          borderRadius: BorderRadius.circular(7.0),
-                          border: Border.all(color: Colors.white12, width: 0.7),
-                        ),
-                        child: app.iconBytes != null
-                            ? Image.memory(
-                                app.iconBytes!,
-                                width: 22.0,
-                                height: 22.0,
-                                fit: BoxFit.contain,
-                                gaplessPlayback: true,
-                                errorBuilder: (_, __, ___) => const Icon(
-                                  Icons.window_rounded,
-                                  color: Colors.white,
-                                  size: 18.0,
+            child: Padding(
+              padding:
+                  const EdgeInsets.symmetric(vertical: 4.0, horizontal: 3.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Pinned at the very top: return to scroll rail immediately.
+                  _buildIconActionButton(
+                    icon: Icons.keyboard_return_rounded,
+                    tooltip: '返回滚轮',
+                    active: true,
+                    height: 28.0,
+                    onTap: widget.onToggleAppSwitcher,
+                  ),
+                  _buildIconActionButton(
+                    icon: Icons.refresh_rounded,
+                    tooltip: '刷新应用列表',
+                    height: 26.0,
+                    onTap: () => bind.sessionListTaskbarApps(
+                        sessionId: widget.ffi.sessionId),
+                  ),
+                  const Divider(
+                      color: Colors.white24, height: 5.0, thickness: 0.5),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Obx(() {
+                        final apps = widget.ffi.ffiModel.taskbarApps;
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (apps.isNotEmpty) ...[
+                              for (final app in apps)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 2.0),
+                                  child: Tooltip(
+                                    message: app.title,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(7.0),
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        bind.sessionActivateTaskbarApp(
+                                          sessionId: widget.ffi.sessionId,
+                                          hwnd: app.hwnd,
+                                        );
+                                      },
+                                      child: Container(
+                                        width: _kRightRailWidth - 6.0,
+                                        height: 32.0,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withOpacity(0.10),
+                                          borderRadius:
+                                              BorderRadius.circular(7.0),
+                                          border: Border.all(
+                                              color: Colors.white12,
+                                              width: 0.7),
+                                        ),
+                                        child: app.iconBytes != null
+                                            ? Image.memory(
+                                                app.iconBytes!,
+                                                width: 22.0,
+                                                height: 22.0,
+                                                fit: BoxFit.contain,
+                                                gaplessPlayback: true,
+                                                errorBuilder: (_, __, ___) =>
+                                                    const Icon(
+                                                  Icons.window_rounded,
+                                                  color: Colors.white,
+                                                  size: 18.0,
+                                                ),
+                                              )
+                                            : const Icon(
+                                                Icons.window_rounded,
+                                                color: Colors.white,
+                                                size: 18.0,
+                                              ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                              )
-                            : const Icon(
-                                Icons.window_rounded,
-                                color: Colors.white,
-                                size: 18.0,
+                            ] else ...[
+                              // Graceful fallback when peer is non-Windows or stock RustDesk.
+                              _buildIconActionButton(
+                                icon: Icons.grid_view_rounded,
+                                tooltip: '任务视图',
+                                active: true,
+                                onTap: () => isMac
+                                    ? _sendCombo(ctrl: true, key: 'VK_UP')
+                                    : _sendCombo(command: true, key: 'VK_TAB'),
                               ),
-                      ),
+                              _buildIconActionButton(
+                                icon: Icons.skip_previous_rounded,
+                                tooltip: '上一个应用',
+                                onTap: () => _sendCombo(
+                                    alt: !isMac,
+                                    command: isMac,
+                                    shift: true,
+                                    key: 'VK_TAB'),
+                              ),
+                              _buildIconActionButton(
+                                icon: Icons.skip_next_rounded,
+                                tooltip: '下一个应用',
+                                onTap: () => _sendCombo(
+                                    alt: !isMac,
+                                    command: isMac,
+                                    key: 'VK_TAB'),
+                              ),
+                              if (isWin) ...[
+                                _buildIconActionButton(
+                                  icon: Icons.desktop_windows_rounded,
+                                  tooltip: '显示桌面',
+                                  onTap: () =>
+                                      _sendCombo(command: true, key: 'VK_D'),
+                                ),
+                                _buildIconActionButton(
+                                  icon: Icons.monitor_heart_outlined,
+                                  tooltip: '任务管理器',
+                                  onTap: () => _sendCombo(
+                                      ctrl: true,
+                                      shift: true,
+                                      key: 'VK_ESCAPE'),
+                                ),
+                              ],
+                            ],
+                            const Divider(
+                                color: Colors.white24,
+                                height: 6.0,
+                                thickness: 0.5),
+                            _buildIconActionButton(
+                              icon: Icons.close_rounded,
+                              tooltip: isMac ? '退出应用' : '关闭当前窗口',
+                              active: true,
+                              accentBg: const Color(0xB3D94646),
+                              height: 28.0,
+                              onTap: () => isMac
+                                  ? _sendCombo(command: true, key: 'VK_Q')
+                                  : _sendCombo(alt: true, key: 'VK_F4'),
+                            ),
+                          ],
+                        );
+                      }),
                     ),
                   ),
-                ),
-            ] else ...[
-              // Graceful fallback when peer is non-Windows or still running stock RustDesk.
-              _buildIconActionButton(
-                icon: Icons.grid_view_rounded,
-                tooltip: '任务视图',
-                active: true,
-                onTap: () => isMac
-                    ? _sendCombo(ctrl: true, key: 'VK_UP')
-                    : _sendCombo(command: true, key: 'VK_TAB'),
+                ],
               ),
-              _buildIconActionButton(
-                icon: Icons.skip_previous_rounded,
-                tooltip: '上一个应用',
-                onTap: () => _sendCombo(
-                    alt: !isMac, command: isMac, shift: true, key: 'VK_TAB'),
-              ),
-              _buildIconActionButton(
-                icon: Icons.skip_next_rounded,
-                tooltip: '下一个应用',
-                onTap: () =>
-                    _sendCombo(alt: !isMac, command: isMac, key: 'VK_TAB'),
-              ),
-              if (isWin) ...[
-                _buildIconActionButton(
-                  icon: Icons.desktop_windows_rounded,
-                  tooltip: '显示桌面',
-                  onTap: () => _sendCombo(command: true, key: 'VK_D'),
-                ),
-                _buildIconActionButton(
-                  icon: Icons.monitor_heart_outlined,
-                  tooltip: '任务管理器',
-                  onTap: () =>
-                      _sendCombo(ctrl: true, shift: true, key: 'VK_ESCAPE'),
-                ),
-              ],
-            ],
-            const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-            _buildIconActionButton(
-              icon: Icons.close_rounded,
-              tooltip: isMac ? '退出应用' : '关闭当前窗口',
-              active: true,
-              accentBg: const Color(0xB3D94646),
-              height: 28.0,
-              onTap: () => isMac
-                  ? _sendCombo(command: true, key: 'VK_Q')
-                  : _sendCombo(alt: true, key: 'VK_F4'),
             ),
-            // Tap again to restore the right scroll wheel rail.
-            _buildIconActionButton(
-              icon: Icons.keyboard_return_rounded,
-              tooltip: '返回滚轮',
-              active: true,
-              height: 28.0,
-              onTap: widget.onToggleAppSwitcher,
-            ),
-          ],
-        );
-      }),
+          ),
+        ),
+      ),
     );
   }
 
   Widget _buildWheelTrack() {
-    const double trackHeight = 148.0;
-    const double thumbHeight = 32.0;
+    const double trackHeight = 122.0;
+    const double thumbHeight = 30.0;
     const double maxOffset = (trackHeight - thumbHeight) / 2.0;
     const double edgeHoldThreshold = maxOffset * 0.72;
 
@@ -864,6 +899,8 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   }
 
   Widget _buildRightRail(double maxHeight) {
+    final isMac = widget.ffi.ffiModel.pi.platform == kPeerPlatformMacOS;
+    const double btnWidth = _kRightRailWidth - 6.0;
     return _buildRailContainer(
       maxHeight: maxHeight,
       isLeft: false,
@@ -873,11 +910,42 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
         children: [
           _buildCollapseButton(
             icon: Icons.chevron_right,
-            width: _kRightRailWidth - 6.0,
+            width: btnWidth,
             onTap: () => widget.onRightExpandedChanged(false),
           ),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildWheelTrack(),
+          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
+          _buildKeyButton(
+            label: '复制',
+            width: btnWidth,
+            height: 24.0,
+            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_C'),
+          ),
+          _buildKeyButton(
+            label: '粘贴',
+            width: btnWidth,
+            height: 24.0,
+            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_V'),
+          ),
+          _buildKeyButton(
+            label: '退格',
+            width: btnWidth,
+            height: 24.0,
+            onTap: () => _sendKey('VK_BACK'),
+          ),
+          _buildKeyButton(
+            label: '删除',
+            width: btnWidth,
+            height: 24.0,
+            onTap: () => _sendKey('VK_DELETE'),
+          ),
+          _buildKeyButton(
+            label: '回车',
+            width: btnWidth,
+            height: 24.0,
+            onTap: () => _sendKey('VK_ENTER'),
+          ),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildIconActionButton(
             icon: Icons.keyboard_alt_outlined,
