@@ -62,6 +62,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   double _wheelAccum = 0.0;
   double _wheelIndicatorOffset = 0.0;
   bool _wheelDragging = false;
+  bool _rightQuickKeysOpen = false;
 
   static const double _kRailWidth = 46.0;
   static const double _kRightRailWidth = 42.0;
@@ -148,12 +149,16 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
         ffiModel.isPeerAndroid ||
         widget.keyboardIsVisible) {
       _stopScrollRepeat();
+      _rightQuickKeysOpen = false;
       return const SizedBox.shrink();
     }
 
     final size = MediaQuery.of(context).size;
     final maxRailHeight = (size.height - 52.0).clamp(120.0, size.height);
     final showRightPanel = widget.showAppSwitcher || widget.rightExpanded;
+    if (widget.showAppSwitcher || !widget.rightExpanded) {
+      _rightQuickKeysOpen = false;
+    }
 
     return Stack(
       children: [
@@ -169,13 +174,24 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
                   isLeft: true,
                 ),
         ),
-        // Right edge flush to screen border
+        // Right edge flush to screen border (with optional left-side quick-key flyout)
         Align(
           alignment: Alignment.centerRight,
           child: showRightPanel
               ? (widget.showAppSwitcher
                   ? _buildAppSwitcherRail(maxRailHeight)
-                  : _buildRightRail(maxRailHeight))
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        if (_rightQuickKeysOpen)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6.0),
+                            child: _buildRightQuickKeysFlyout(maxRailHeight),
+                          ),
+                        _buildRightRail(maxRailHeight),
+                      ],
+                    ))
               : _buildEdgeHandle(
                   icon: Icons.swap_vert,
                   tooltip: '滚轮',
@@ -773,8 +789,8 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   }
 
   Widget _buildWheelTrack() {
-    const double trackHeight = 122.0;
-    const double thumbHeight = 30.0;
+    const double trackHeight = 142.0;
+    const double thumbHeight = 32.0;
     const double maxOffset = (trackHeight - thumbHeight) / 2.0;
     const double edgeHoldThreshold = maxOffset * 0.72;
 
@@ -898,8 +914,94 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     );
   }
 
-  Widget _buildRightRail(double maxHeight) {
+  Widget _buildRightQuickKeysFlyout(double maxHeight) {
     final isMac = widget.ffi.ffiModel.pi.platform == kPeerPlatformMacOS;
+    const double flyoutWidth = 50.0;
+    const double btnWidth = flyoutWidth - 8.0;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: flyoutWidth,
+        maxHeight: maxHeight,
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: _kPanelBg,
+          borderRadius: BorderRadius.circular(11.0),
+          border: Border.all(color: _kBorderColor, width: 0.8),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x55000000),
+              blurRadius: 8.0,
+              offset: Offset(-2, 2),
+            ),
+          ],
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(11.0),
+            child: SingleChildScrollView(
+              padding:
+                  const EdgeInsets.symmetric(vertical: 4.0, horizontal: 4.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildCollapseButton(
+                    icon: Icons.close,
+                    width: btnWidth,
+                    onTap: () => setState(() => _rightQuickKeysOpen = false),
+                  ),
+                  const Divider(
+                      color: Colors.white24, height: 5.0, thickness: 0.5),
+                  _buildKeyButton(
+                    label: '全选',
+                    width: btnWidth,
+                    height: 28.0,
+                    onTap: () => _sendCombo(
+                        ctrl: !isMac, command: isMac, key: 'VK_A'),
+                  ),
+                  _buildKeyButton(
+                    label: '复制',
+                    width: btnWidth,
+                    height: 28.0,
+                    onTap: () => _sendCombo(
+                        ctrl: !isMac, command: isMac, key: 'VK_C'),
+                  ),
+                  _buildKeyButton(
+                    label: '粘贴',
+                    width: btnWidth,
+                    height: 28.0,
+                    onTap: () => _sendCombo(
+                        ctrl: !isMac, command: isMac, key: 'VK_V'),
+                  ),
+                  _buildKeyButton(
+                    label: '退格',
+                    width: btnWidth,
+                    height: 28.0,
+                    onTap: () => _sendKey('VK_BACK'),
+                  ),
+                  _buildKeyButton(
+                    label: '删除',
+                    width: btnWidth,
+                    height: 28.0,
+                    onTap: () => _sendKey('VK_DELETE'),
+                  ),
+                  _buildKeyButton(
+                    label: '回车',
+                    width: btnWidth,
+                    height: 28.0,
+                    onTap: () => _sendKey('VK_ENTER'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRightRail(double maxHeight) {
     const double btnWidth = _kRightRailWidth - 6.0;
     return _buildRailContainer(
       maxHeight: maxHeight,
@@ -911,42 +1013,25 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
           _buildCollapseButton(
             icon: Icons.chevron_right,
             width: btnWidth,
-            onTap: () => widget.onRightExpandedChanged(false),
+            onTap: () {
+              setState(() => _rightQuickKeysOpen = false);
+              widget.onRightExpandedChanged(false);
+            },
           ),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildWheelTrack(),
           const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildKeyButton(
-            label: '复制',
+            label: '快捷',
             width: btnWidth,
-            height: 24.0,
-            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_C'),
+            height: 30.0,
+            active: _rightQuickKeysOpen,
+            onTap: () {
+              _stopScrollRepeat();
+              HapticFeedback.selectionClick();
+              setState(() => _rightQuickKeysOpen = !_rightQuickKeysOpen);
+            },
           ),
-          _buildKeyButton(
-            label: '粘贴',
-            width: btnWidth,
-            height: 24.0,
-            onTap: () => _sendCombo(ctrl: !isMac, command: isMac, key: 'VK_V'),
-          ),
-          _buildKeyButton(
-            label: '退格',
-            width: btnWidth,
-            height: 24.0,
-            onTap: () => _sendKey('VK_BACK'),
-          ),
-          _buildKeyButton(
-            label: '删除',
-            width: btnWidth,
-            height: 24.0,
-            onTap: () => _sendKey('VK_DELETE'),
-          ),
-          _buildKeyButton(
-            label: '回车',
-            width: btnWidth,
-            height: 24.0,
-            onTap: () => _sendKey('VK_ENTER'),
-          ),
-          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
           _buildIconActionButton(
             icon: Icons.keyboard_alt_outlined,
             tooltip: '调用键盘',
