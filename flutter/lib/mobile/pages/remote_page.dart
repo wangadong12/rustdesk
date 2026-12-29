@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -106,6 +107,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _rightScrollExpanded = true;
   bool _rightScrollBeforeAppSwitcher = true;
   bool _showAppSwitcher = false;
+  bool _screenshotMode = false;
+  ui.Image? _screenshotFrozenImage;
+  double _screenshotScale = 1.0;
+  double _screenshotImgLeft = 0.0;
+  double _screenshotImgTop = 0.0;
   bool _interceptVolumeKeys = isAndroid;
   final ValueNotifier<_TapRippleData?> _tapRippleNotifier =
       ValueNotifier<_TapRippleData?>(null);
@@ -671,6 +677,126 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  void _enterRegionScreenshotMode() {
+    HapticFeedback.selectionClick();
+    final img = gFFI.imageModel.image;
+    if (img == null) {
+      showToast('当前暂无远程画面可截图');
+      return;
+    }
+    final c = gFFI.canvasModel;
+    var s = c.scale;
+    if (gFFI.ffiModel.isPeerLinux) {
+      final displays = gFFI.ffiModel.pi.getCurDisplays();
+      if (displays.isNotEmpty) {
+        s = s / displays[0].scale;
+      }
+    }
+    if (s <= 0) s = 1.0;
+    final adjust = c.getAdjustY();
+    final imgLeft = (c.x / s).toInt() * s;
+    final imgTop = ((c.y + adjust) / s).toInt() * s;
+    _updateUi(() {
+      _showEdit = false;
+      _showGestureHelp = false;
+      _screenshotFrozenImage = img;
+      _screenshotScale = s;
+      _screenshotImgLeft = imgLeft;
+      _screenshotImgTop = imgTop;
+      _screenshotMode = true;
+    });
+  }
+
+  void _exitRegionScreenshotMode() {
+    if (!_screenshotMode) return;
+    _updateUi(() {
+      _screenshotMode = false;
+      _screenshotFrozenImage = null;
+    });
+  }
+
+  Future<Uint8List?> _cropScreenshotToPng(Rect screenRect) async {
+    final img = _screenshotFrozenImage ?? gFFI.imageModel.image;
+    if (img == null) return null;
+    final s = _screenshotScale > 0 ? _screenshotScale : 1.0;
+    final imgW = img.width.toDouble();
+    final imgH = img.height.toDouble();
+    final srcLeft =
+        ((screenRect.left - _screenshotImgLeft) / s).clamp(0.0, imgW);
+    final srcTop =
+        ((screenRect.top - _screenshotImgTop) / s).clamp(0.0, imgH);
+    final srcRight =
+        ((screenRect.right - _screenshotImgLeft) / s).clamp(0.0, imgW);
+    final srcBottom =
+        ((screenRect.bottom - _screenshotImgTop) / s).clamp(0.0, imgH);
+    final cropW = (srcRight - srcLeft).round();
+    final cropH = (srcBottom - srcTop).round();
+    if (cropW < 2 || cropH < 2) return null;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawImageRect(
+      img,
+      Rect.fromLTWH(srcLeft, srcTop, cropW.toDouble(), cropH.toDouble()),
+      Rect.fromLTWH(0, 0, cropW.toDouble(), cropH.toDouble()),
+      Paint()..filterQuality = FilterQuality.none,
+    );
+    final picture = recorder.endRecording();
+    final cropped = await picture.toImage(cropW, cropH);
+    final byteData = await cropped.toByteData(format: ui.ImageByteFormat.png);
+    cropped.dispose();
+    picture.dispose();
+    return byteData?.buffer.asUint8List();
+  }
+
+  Future<void> _sendCroppedScreenshotToPc(Rect screenRect) async {
+    HapticFeedback.selectionClick();
+    try {
+      final bytes = await _cropScreenshotToPng(screenRect);
+      if (bytes == null || bytes.isEmpty) {
+        showToast('请先框选远程画面区域');
+        return;
+      }
+      if (bytes.length > 10 * 1024 * 1024) {
+        showToast('截图过大（超过 10MB）');
+        return;
+      }
+      _exitRegionScreenshotMode();
+      await bind.sessionPasteImage(sessionId: sessionId, data: bytes);
+      showToast('已截图并写入电脑剪贴板/粘贴');
+    } catch (_) {
+      showToast('发送截图失败');
+    }
+  }
+
+  Future<void> _saveCroppedScreenshotToPhone(Rect screenRect) async {
+    HapticFeedback.selectionClick();
+    try {
+      final bytes = await _cropScreenshotToPng(screenRect);
+      if (bytes == null || bytes.isEmpty) {
+        showToast('请先框选远程画面区域');
+        return;
+      }
+      final now = DateTime.now();
+      String two(int n) => n.toString().padLeft(2, '0');
+      final filename =
+          'rustdesk_${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}.png';
+      _exitRegionScreenshotMode();
+      if (isAndroid) {
+        final ok = await _volumeKeysChannel.invokeMethod<bool>(
+              'save_screenshot_png',
+              {'bytes': bytes, 'filename': filename},
+            ) ??
+            false;
+        showToast(ok ? '已保存截图到相册 (Pictures/RustDesk)' : '保存截图失败');
+      } else {
+        showToast('当前平台暂不支持相册保存');
+      }
+    } catch (_) {
+      showToast('保存截图失败');
+    }
+  }
+
   void _toggleAppSwitcher() {
     HapticFeedback.selectionClick();
     if (!_showAppSwitcher) {
@@ -856,6 +982,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               return Container(
                                 color: MyTheme.canvasColor,
                                 child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: isPortrait
                                       ? [canvasArea, bar]
                                       : [bar, canvasArea],
@@ -994,6 +1122,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                             Icons.add_photo_alternate_outlined),
                                         tooltip: '一键贴图',
                                         onPressed: _pastePhoneImage),
+                                    _slimBarIcon(
+                                        icon: const Icon(
+                                            Icons.content_cut_rounded),
+                                        tooltip: '区域截图',
+                                        active: _screenshotMode,
+                                        onPressed: _screenshotMode
+                                            ? _exitRegionScreenshotMode
+                                            : _enterRegionScreenshotMode),
                                     if (bind.mainGetBuildinOption(
                                             key:
                                                 kOptionHideToolbarKeyboardSettings) !=
@@ -1150,6 +1286,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ? keyboardInset
         : (isPortrait && !_showBar ? bottomSafeInset : 0.0);
     return Stack(
+      fit: StackFit.expand,
       clipBehavior: Clip.hardEdge,
       children: [
         Positioned.fill(child: body),
@@ -1174,7 +1311,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ),
         MobileEdgeTools(
           ffi: gFFI,
-          visible: _showEdgeTools,
+          visible: _showEdgeTools && !_screenshotMode,
           keyboardIsVisible: kbVisible || _showGestureHelp,
           leftExpanded: _leftShortcutsExpanded,
           onLeftExpandedChanged: (v) =>
@@ -1188,7 +1325,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           onPastePhoneClipboard: _pastePhoneClipboard,
           onPastePhoneImage: _pastePhoneImage,
         ),
-        if (!_showBar && !kbVisible && hasDisplays)
+        if (!_showBar && !kbVisible && !_screenshotMode && hasDisplays)
           _barExpandButton(
             isPortrait: isPortrait,
             bottomSafeInset: bottomSafeInset,
@@ -1205,9 +1342,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ),
         ),
         if (showCursor) CursorPaint(widget.id),
-        if (gFFI.ffiModel.touchMode)
+        if (gFFI.ffiModel.touchMode && !_screenshotMode)
           FloatingMouse(
             ffi: gFFI,
+          ),
+        if (_screenshotMode)
+          Positioned.fill(
+            child: _RegionScreenshotOverlay(
+              imageBounds: _screenshotFrozenImage == null
+                  ? null
+                  : Rect.fromLTWH(
+                      _screenshotImgLeft,
+                      _screenshotImgTop,
+                      _screenshotFrozenImage!.width * _screenshotScale,
+                      _screenshotFrozenImage!.height * _screenshotScale,
+                    ),
+              scale: _screenshotScale,
+              onSendToPc: _sendCroppedScreenshotToPc,
+              onSaveToPhone: _saveCroppedScreenshotToPhone,
+              onCancel: _exitRegionScreenshotMode,
+            ),
           ),
       ],
     );
@@ -2125,6 +2279,363 @@ class _TapRippleData {
   final Offset position;
   final int seq;
   const _TapRippleData(this.position, this.seq);
+}
+
+enum _CropDragMode { none, newRect, move, tl, tr, bl, br }
+
+/// WeChat-style local 60fps region screenshot overlay.
+/// Drag anywhere to draw a selection box, drag corners/body to fine-tune,
+/// then send the 1:1 native-resolution crop directly to PC clipboard or phone gallery.
+class _RegionScreenshotOverlay extends StatefulWidget {
+  final Rect? imageBounds;
+  final double scale;
+  final Future<void> Function(Rect screenRect) onSendToPc;
+  final Future<void> Function(Rect screenRect) onSaveToPhone;
+  final VoidCallback onCancel;
+
+  const _RegionScreenshotOverlay({
+    required this.imageBounds,
+    required this.scale,
+    required this.onSendToPc,
+    required this.onSaveToPhone,
+    required this.onCancel,
+  });
+
+  @override
+  State<_RegionScreenshotOverlay> createState() =>
+      _RegionScreenshotOverlayState();
+}
+
+class _RegionScreenshotOverlayState extends State<_RegionScreenshotOverlay> {
+  Rect? _rect;
+  _CropDragMode _dragMode = _CropDragMode.none;
+  Offset _dragAnchor = Offset.zero;
+  Rect _rectAtDragStart = Rect.zero;
+  bool _busy = false;
+
+  static const double _kHandleHitRadius = 24.0;
+  static const double _kMinCropSize = 12.0;
+
+  Rect _clampRectToBounds(Rect r, Size viewport) {
+    final maxW = viewport.width;
+    final maxH = viewport.height;
+    final left = r.left.clamp(0.0, maxW);
+    final top = r.top.clamp(0.0, maxH);
+    final right = r.right.clamp(0.0, maxW);
+    final bottom = r.bottom.clamp(0.0, maxH);
+    return Rect.fromLTRB(
+      left < right ? left : right,
+      top < bottom ? top : bottom,
+      left < right ? right : left,
+      top < bottom ? bottom : top,
+    );
+  }
+
+  _CropDragMode _hitTest(Offset p) {
+    final r = _rect;
+    if (r == null) return _CropDragMode.newRect;
+    if ((p - r.topLeft).distance <= _kHandleHitRadius) return _CropDragMode.tl;
+    if ((p - r.topRight).distance <= _kHandleHitRadius) return _CropDragMode.tr;
+    if ((p - r.bottomLeft).distance <= _kHandleHitRadius) {
+      return _CropDragMode.bl;
+    }
+    if ((p - r.bottomRight).distance <= _kHandleHitRadius) {
+      return _CropDragMode.br;
+    }
+    if (r.contains(p)) return _CropDragMode.move;
+    return _CropDragMode.newRect;
+  }
+
+  void _onPanStart(DragStartDetails d, Size viewport) {
+    if (_busy) return;
+    final p = d.localPosition;
+    _dragMode = _hitTest(p);
+    _dragAnchor = p;
+    if (_dragMode == _CropDragMode.newRect) {
+      setState(() {
+        _rect = Rect.fromPoints(p, p);
+      });
+    } else {
+      _rectAtDragStart = _rect ?? Rect.zero;
+    }
+  }
+
+  void _onPanUpdate(DragUpdateDetails d, Size viewport) {
+    if (_busy) return;
+    final p = d.localPosition;
+    final clamped = Offset(
+      p.dx.clamp(0.0, viewport.width),
+      p.dy.clamp(0.0, viewport.height),
+    );
+    setState(() {
+      switch (_dragMode) {
+        case _CropDragMode.newRect:
+          _rect = _clampRectToBounds(
+            Rect.fromPoints(_dragAnchor, clamped),
+            viewport,
+          );
+          break;
+        case _CropDragMode.move:
+          final delta = clamped - _dragAnchor;
+          final w = _rectAtDragStart.width;
+          final h = _rectAtDragStart.height;
+          final newL =
+              (_rectAtDragStart.left + delta.dx).clamp(0.0, viewport.width - w);
+          final newT =
+              (_rectAtDragStart.top + delta.dy).clamp(0.0, viewport.height - h);
+          _rect = Rect.fromLTWH(newL, newT, w, h);
+          break;
+        case _CropDragMode.tl:
+          _rect = _clampRectToBounds(
+            Rect.fromPoints(clamped, _rectAtDragStart.bottomRight),
+            viewport,
+          );
+          break;
+        case _CropDragMode.tr:
+          _rect = _clampRectToBounds(
+            Rect.fromPoints(
+              Offset(_rectAtDragStart.left, clamped.dy),
+              Offset(clamped.dx, _rectAtDragStart.bottom),
+            ),
+            viewport,
+          );
+          break;
+        case _CropDragMode.bl:
+          _rect = _clampRectToBounds(
+            Rect.fromPoints(
+              Offset(clamped.dx, _rectAtDragStart.top),
+              Offset(_rectAtDragStart.right, clamped.dy),
+            ),
+            viewport,
+          );
+          break;
+        case _CropDragMode.br:
+          _rect = _clampRectToBounds(
+            Rect.fromPoints(_rectAtDragStart.topLeft, clamped),
+            viewport,
+          );
+          break;
+        case _CropDragMode.none:
+          break;
+      }
+    });
+  }
+
+  void _onPanEnd(DragEndDetails _) {
+    _dragMode = _CropDragMode.none;
+    if (_rect != null &&
+        (_rect!.width < _kMinCropSize || _rect!.height < _kMinCropSize)) {
+      setState(() => _rect = null);
+    }
+  }
+
+  Widget _actionChip({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    Color? bg,
+  }) {
+    return Material(
+      color: bg ?? const Color(0xE622262E),
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _busy ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: Colors.white, size: 16),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (ctx, constraints) {
+      final viewport = Size(constraints.maxWidth, constraints.maxHeight);
+      final r = _rect;
+      final hasSelection =
+          r != null && r.width >= _kMinCropSize && r.height >= _kMinCropSize;
+      final s = widget.scale > 0 ? widget.scale : 1.0;
+      final pcW = hasSelection ? (r.width / s).round() : 0;
+      final pcH = hasSelection ? (r.height / s).round() : 0;
+
+      // Place action bar right below selection (or above/inside if near bottom).
+      double barTop = 12.0;
+      if (hasSelection) {
+        if (r.bottom + 54.0 <= viewport.height) {
+          barTop = r.bottom + 8.0;
+        } else if (r.top - 52.0 >= 44.0) {
+          barTop = r.top - 48.0;
+        } else {
+          barTop = (viewport.height - 56.0).clamp(44.0, viewport.height);
+        }
+      }
+
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (d) => _onPanStart(d, viewport),
+            onPanUpdate: (d) => _onPanUpdate(d, viewport),
+            onPanEnd: _onPanEnd,
+            child: CustomPaint(
+              painter: _RegionCropPainter(rect: hasSelection ? r : null),
+              size: viewport,
+            ),
+          ),
+          // Top instruction + quick full-screen / cancel bar
+          Positioned(
+            top: 10,
+            left: 10,
+            right: 10,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC16181D),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.white24, width: 0.7),
+                  ),
+                  child: Text(
+                    hasSelection
+                        ? '已选 $pcW × $pcH px（可拖四角微调）'
+                        : '拖动框选截图区域',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (!hasSelection && widget.imageBounds != null) ...[
+                  _actionChip(
+                    icon: Icons.fullscreen,
+                    label: '全屏',
+                    onTap: () {
+                      setState(() {
+                        _rect = _clampRectToBounds(
+                          widget.imageBounds!,
+                          viewport,
+                        );
+                      });
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                _actionChip(
+                  icon: Icons.close,
+                  label: '取消',
+                  onTap: widget.onCancel,
+                ),
+              ],
+            ),
+          ),
+          if (hasSelection)
+            Positioned(
+              top: barTop,
+              left: 8,
+              right: 8,
+              child: Center(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    _actionChip(
+                      icon: Icons.content_paste_go,
+                      label: '贴到电脑',
+                      bg: MyTheme.accent,
+                      onTap: () async {
+                        setState(() => _busy = true);
+                        await widget.onSendToPc(r);
+                        if (mounted) setState(() => _busy = false);
+                      },
+                    ),
+                    if (isAndroid)
+                      _actionChip(
+                        icon: Icons.download_rounded,
+                        label: '存手机',
+                        onTap: () async {
+                          setState(() => _busy = true);
+                          await widget.onSaveToPhone(r);
+                          if (mounted) setState(() => _busy = false);
+                        },
+                      ),
+                    _actionChip(
+                      icon: Icons.close,
+                      label: '取消',
+                      onTap: widget.onCancel,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
+    });
+  }
+}
+
+class _RegionCropPainter extends CustomPainter {
+  final Rect? rect;
+  const _RegionCropPainter({required this.rect});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final full = Offset.zero & size;
+    final veilPaint = Paint()..color = const Color(0x78000000);
+    if (rect == null) {
+      canvas.drawRect(full, veilPaint);
+      return;
+    }
+    final maskPath = Path.combine(
+      PathOperation.difference,
+      Path()..addRect(full),
+      Path()..addRect(rect!),
+    );
+    canvas.drawPath(maskPath, veilPaint);
+
+    final borderPaint = Paint()
+      ..color = MyTheme.accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8;
+    canvas.drawRect(rect!, borderPaint);
+
+    final handleFill = Paint()..color = Colors.white;
+    final handleStroke = Paint()
+      ..color = MyTheme.accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8;
+    for (final corner in [
+      rect!.topLeft,
+      rect!.topRight,
+      rect!.bottomLeft,
+      rect!.bottomRight,
+    ]) {
+      canvas.drawCircle(corner, 5.5, handleFill);
+      canvas.drawCircle(corner, 5.5, handleStroke);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RegionCropPainter oldDelegate) =>
+      oldDelegate.rect != rect;
 }
 
 class _TapRippleOverlay extends StatefulWidget {
