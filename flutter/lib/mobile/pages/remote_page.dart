@@ -362,12 +362,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // system status bar never pops in and shoves the remote screen downward.
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     if (!visible) {
-      // When the soft keyboard collapses, also hide the top menu bar in one step.
-      if (_keyboardWasVisible || _showEdit) {
+      // Only collapse the menu bar when closing the remote soft keyboard
+      // (_showEdit), NOT when closing a login/password dialog keyboard.
+      if (_showEdit) {
         _keyboardWasVisible = false;
         _showEdit = false;
         _showGestureHelp = false;
         _showBar = false;
+      } else {
+        _keyboardWasVisible = false;
       }
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
@@ -1286,10 +1289,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ? keyboardInset
         : (isPortrait && !_showBar ? bottomSafeInset : 0.0);
     return Stack(
-      fit: StackFit.expand,
       clipBehavior: Clip.hardEdge,
       children: [
-        Positioned.fill(child: body),
+        // Non-positioned SizedBox.expand guarantees the Stack always fills
+        // canvasArea (preventing 0-width collapse when docked keyboard opens)
+        // WITHOUT using StackFit.expand (which would expand CursorPaint's
+        // CustomPaint to full screen and swallow all touches!).
+        SizedBox.expand(child: body),
         Positioned.fill(
           child: IgnorePointer(
             child: ValueListenableBuilder<_TapRippleData?>(
@@ -1312,6 +1318,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         MobileEdgeTools(
           ffi: gFFI,
           visible: _showEdgeTools && !_screenshotMode,
+          isPortrait: isPortrait,
           keyboardIsVisible: kbVisible || _showGestureHelp,
           leftExpanded: _leftShortcutsExpanded,
           onLeftExpandedChanged: (v) =>
@@ -1341,7 +1348,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             isAtBottom: placeKeysAtBottom,
           ),
         ),
-        if (showCursor) CursorPaint(widget.id),
+        if (showCursor) IgnorePointer(child: CursorPaint(widget.id)),
         if (gFFI.ffiModel.touchMode && !_screenshotMode)
           FloatingMouse(
             ffi: gFFI,
