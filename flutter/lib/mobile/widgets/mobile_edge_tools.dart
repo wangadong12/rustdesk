@@ -21,6 +21,7 @@ enum ShortcutPreset { office, code }
 class MobileEdgeTools extends StatefulWidget {
   final FFI ffi;
   final bool visible;
+  final bool isPortrait;
   final bool keyboardIsVisible;
   final bool leftExpanded;
   final ValueChanged<bool> onLeftExpandedChanged;
@@ -36,6 +37,7 @@ class MobileEdgeTools extends StatefulWidget {
     super.key,
     required this.ffi,
     required this.visible,
+    this.isPortrait = false,
     required this.keyboardIsVisible,
     required this.leftExpanded,
     required this.onLeftExpandedChanged,
@@ -1003,47 +1005,69 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
 
   Widget _buildRightRail(double maxHeight) {
     const double btnWidth = _kRightRailWidth - 6.0;
+    final collapseBtn = _buildCollapseButton(
+      icon: Icons.chevron_right,
+      width: btnWidth,
+      onTap: () {
+        setState(() => _rightQuickKeysOpen = false);
+        widget.onRightExpandedChanged(false);
+      },
+    );
+    final appSwitcherBtn = _buildIconActionButton(
+      icon: Icons.apps_rounded,
+      tooltip: '显示应用',
+      active: widget.showAppSwitcher,
+      onTap: widget.onToggleAppSwitcher,
+    );
+    final quickKeysBtn = _buildKeyButton(
+      label: '快捷',
+      width: btnWidth,
+      height: 30.0,
+      active: _rightQuickKeysOpen,
+      onTap: () {
+        _stopScrollRepeat();
+        HapticFeedback.selectionClick();
+        setState(() => _rightQuickKeysOpen = !_rightQuickKeysOpen);
+      },
+    );
+    final keyboardBtn = _buildIconActionButton(
+      icon: Icons.keyboard_alt_outlined,
+      tooltip: '调用键盘',
+      onTap: widget.onOpenKeyboard,
+    );
+    final wheelTrack = _buildWheelTrack();
+    const divider = Divider(color: Colors.white24, height: 6.0, thickness: 0.5);
+
+    // App switcher is always placed above the scroll wheel.
+    // In portrait mode, place the scroll wheel at the very bottom for easy thumb reach.
+    final List<Widget> items = widget.isPortrait
+        ? [
+            collapseBtn,
+            divider,
+            appSwitcherBtn,
+            quickKeysBtn,
+            keyboardBtn,
+            divider,
+            wheelTrack,
+          ]
+        : [
+            collapseBtn,
+            divider,
+            appSwitcherBtn,
+            divider,
+            wheelTrack,
+            divider,
+            quickKeysBtn,
+            keyboardBtn,
+          ];
+
     return _buildRailContainer(
       maxHeight: maxHeight,
       isLeft: false,
       width: _kRightRailWidth,
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildCollapseButton(
-            icon: Icons.chevron_right,
-            width: btnWidth,
-            onTap: () {
-              setState(() => _rightQuickKeysOpen = false);
-              widget.onRightExpandedChanged(false);
-            },
-          ),
-          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-          _buildWheelTrack(),
-          const Divider(color: Colors.white24, height: 6.0, thickness: 0.5),
-          _buildKeyButton(
-            label: '快捷',
-            width: btnWidth,
-            height: 30.0,
-            active: _rightQuickKeysOpen,
-            onTap: () {
-              _stopScrollRepeat();
-              HapticFeedback.selectionClick();
-              setState(() => _rightQuickKeysOpen = !_rightQuickKeysOpen);
-            },
-          ),
-          _buildIconActionButton(
-            icon: Icons.keyboard_alt_outlined,
-            tooltip: '调用键盘',
-            onTap: widget.onOpenKeyboard,
-          ),
-          _buildIconActionButton(
-            icon: Icons.apps_rounded,
-            tooltip: '显示应用',
-            active: widget.showAppSwitcher,
-            onTap: widget.onToggleAppSwitcher,
-          ),
-        ],
+        children: items,
       ),
     );
   }
