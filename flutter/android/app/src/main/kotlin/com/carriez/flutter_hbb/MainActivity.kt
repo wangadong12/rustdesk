@@ -11,15 +11,19 @@ import ffi.FFI
 
 import android.app.Activity
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
+import android.media.MediaScannerConnection
 import android.os.Bundle
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -130,6 +134,20 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "save_screenshot_png" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val bytes = args?.get("bytes") as? ByteArray
+                        val filename = (args?.get("filename") as? String)
+                            ?: "rustdesk_${System.currentTimeMillis()}.png"
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            thread {
+                                val ok = saveScreenshotToGallery(bytes, filename)
+                                runOnUiThread { result.success(ok) }
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -159,6 +177,55 @@ class MainActivity : FlutterActivity() {
         pendingVolumeScroll = null
         lastVolumeKeyCode = 0
         lastVolumeTapTimeMs = 0L
+    }
+
+    private fun saveScreenshotToGallery(bytes: ByteArray, filename: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + "/RustDesk"
+                    )
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = applicationContext.contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return false
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: return false
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "RustDesk"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val file = File(dir, filename)
+                FileOutputStream(file).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                MediaScannerConnection.scanFile(
+                    applicationContext,
+                    arrayOf(file.absolutePath),
+                    arrayOf("image/png"),
+                    null
+                )
+                true
+            }
+        } catch (e: Exception) {
+            Log.e(logTag, "Failed to save screenshot: ${e.message}", e)
+            false
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
