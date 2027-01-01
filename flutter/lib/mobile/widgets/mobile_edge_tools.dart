@@ -60,11 +60,15 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   ShortcutPreset _preset = _lastPreset;
 
   Timer? _scrollRepeatTimer;
+  Timer? _backspaceDelayTimer;
+  Timer? _backspaceRepeatTimer;
+  Future<void> _comboChain = Future<void>.value();
   int _wheelEdgeHoldDir = 0;
   double _wheelAccum = 0.0;
   double _wheelIndicatorOffset = 0.0;
   bool _wheelDragging = false;
   bool _rightQuickKeysOpen = false;
+  bool _backspacePressed = false;
 
   static const double _kRailWidth = 46.0;
   static const double _kRightRailWidth = 42.0;
@@ -78,7 +82,40 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
   @override
   void dispose() {
     _stopScrollRepeat();
+    _stopBackspaceRepeat();
     super.dispose();
+  }
+
+  void _startBackspaceRepeat() {
+    _stopBackspaceRepeat();
+    _stopScrollRepeat();
+    _sendKey('VK_BACK');
+    if (mounted) {
+      setState(() => _backspacePressed = true);
+    }
+    _backspaceDelayTimer = Timer(const Duration(milliseconds: 360), () {
+      if (!mounted) return;
+      _backspaceRepeatTimer =
+          Timer.periodic(const Duration(milliseconds: 55), (_) {
+        if (!mounted) {
+          _stopBackspaceRepeat();
+          return;
+        }
+        _input.inputKey('VK_BACK');
+      });
+    });
+  }
+
+  void _stopBackspaceRepeat() {
+    _backspaceDelayTimer?.cancel();
+    _backspaceDelayTimer = null;
+    _backspaceRepeatTimer?.cancel();
+    _backspaceRepeatTimer = null;
+    if (_backspacePressed && mounted) {
+      setState(() => _backspacePressed = false);
+    } else {
+      _backspacePressed = false;
+    }
   }
 
   void _startScrollRepeat(int dir) {
@@ -109,20 +146,80 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     bool command = false,
     required String key,
   }) {
-    final oldCtrl = _input.ctrl;
-    final oldAlt = _input.alt;
-    final oldShift = _input.shift;
-    final oldCmd = _input.command;
-    _input.ctrl = ctrl;
-    _input.alt = alt;
-    _input.shift = shift;
-    _input.command = command;
-    _input.inputKey(key);
-    _input.ctrl = oldCtrl;
-    _input.alt = oldAlt;
-    _input.shift = oldShift;
-    _input.command = oldCmd;
     HapticFeedback.lightImpact();
+    // Serialize combo shortcuts with explicit modifier down -> key down ->
+    // key up -> modifier up timing. Single-packet `press: true` causes Windows
+    // legacy_keyboard_mode to release Ctrl 0ms after key down, which makes
+    // Ctrl+C / Ctrl+V randomly fail in Electron/Chrome/WeChat apps.
+    _comboChain = _comboChain.then((_) async {
+      if (!mounted) return;
+      final oldCtrl = _input.ctrl;
+      final oldAlt = _input.alt;
+      final oldShift = _input.shift;
+      final oldCmd = _input.command;
+      final pressedMods = <String>[];
+      try {
+        // Start from currently latched modifiers, then incrementally press any
+        // new modifiers while declaring only the already-held modifiers so
+        // Windows sync_modifiers never releases an earlier modifier in a
+        // multi-modifier chord (e.g. Ctrl+Shift+Esc).
+        _input.ctrl = oldCtrl;
+        _input.alt = oldAlt;
+        _input.shift = oldShift;
+        _input.command = oldCmd;
+
+        if (ctrl && !oldCtrl) {
+          _input.inputKey('VK_CONTROL', down: true, press: false);
+          _input.ctrl = true;
+          pressedMods.add('VK_CONTROL');
+        }
+        if (alt && !oldAlt) {
+          _input.inputKey('VK_MENU', down: true, press: false);
+          _input.alt = true;
+          pressedMods.add('VK_MENU');
+        }
+        if (shift && !oldShift) {
+          _input.inputKey('VK_SHIFT', down: true, press: false);
+          _input.shift = true;
+          pressedMods.add('VK_SHIFT');
+        }
+        if (command && !oldCmd) {
+          _input.inputKey('Meta', down: true, press: false);
+          _input.command = true;
+          pressedMods.add('Meta');
+        }
+
+        if (pressedMods.isNotEmpty) {
+          await Future.delayed(const Duration(milliseconds: 25));
+          if (!mounted) return;
+        }
+
+        _input.ctrl = ctrl;
+        _input.alt = alt;
+        _input.shift = shift;
+        _input.command = command;
+        _input.inputKey(key, down: true, press: false);
+        await Future.delayed(const Duration(milliseconds: 35));
+        if (!mounted) return;
+        _input.inputKey(key, down: false, press: false);
+
+        if (pressedMods.isNotEmpty) {
+          await Future.delayed(const Duration(milliseconds: 25));
+          _input.ctrl = false;
+          _input.alt = false;
+          _input.shift = false;
+          _input.command = false;
+          for (final mod in pressedMods.reversed) {
+            _input.inputKey(mod, down: false, press: false);
+          }
+        }
+      } finally {
+        _input.ctrl = oldCtrl;
+        _input.alt = oldAlt;
+        _input.shift = oldShift;
+        _input.command = oldCmd;
+      }
+    }).catchError((_) {});
   }
 
   void _sendKey(String key) {
@@ -151,6 +248,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
         ffiModel.isPeerAndroid ||
         widget.keyboardIsVisible) {
       _stopScrollRepeat();
+      _stopBackspaceRepeat();
       _rightQuickKeysOpen = false;
       return const SizedBox.shrink();
     }
@@ -176,9 +274,12 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
                   isLeft: true,
                 ),
         ),
-        // Right edge flush to screen border (with optional left-side quick-key flyout)
+        // Right edge flush to screen border (with optional left-side quick-key flyout).
+        // In portrait mode, shift the right rail downward by ~1 cm for thumb ergonomics.
         Align(
-          alignment: Alignment.centerRight,
+          alignment: widget.isPortrait
+              ? const Alignment(1.0, 0.30)
+              : Alignment.centerRight,
           child: showRightPanel
               ? (widget.showAppSwitcher
                   ? _buildAppSwitcherRail(maxRailHeight)
@@ -977,12 +1078,6 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
                         ctrl: !isMac, command: isMac, key: 'VK_V'),
                   ),
                   _buildKeyButton(
-                    label: '退格',
-                    width: btnWidth,
-                    height: 28.0,
-                    onTap: () => _sendKey('VK_BACK'),
-                  ),
-                  _buildKeyButton(
                     label: '删除',
                     width: btnWidth,
                     height: 28.0,
@@ -996,6 +1091,42 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
                   ),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBackspaceButton() {
+    const double btnWidth = _kRightRailWidth - 6.0;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.0),
+      child: Tooltip(
+        message: '退格（可长按连删）',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => _startBackspaceRepeat(),
+          onTapUp: (_) => _stopBackspaceRepeat(),
+          onTapCancel: _stopBackspaceRepeat,
+          child: Container(
+            width: btnWidth,
+            height: 30.0,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _backspacePressed
+                  ? MyTheme.accent80
+                  : Colors.white.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(7.0),
+              border: Border.all(
+                color: _backspacePressed ? MyTheme.accent : Colors.white12,
+                width: 0.7,
+              ),
+            ),
+            child: const Icon(
+              Icons.backspace_outlined,
+              color: Colors.white,
+              size: 16.0,
             ),
           ),
         ),
@@ -1030,6 +1161,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
         setState(() => _rightQuickKeysOpen = !_rightQuickKeysOpen);
       },
     );
+    final backspaceBtn = _buildBackspaceButton();
     final keyboardBtn = _buildIconActionButton(
       icon: Icons.keyboard_alt_outlined,
       tooltip: '调用键盘',
@@ -1038,17 +1170,19 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
     final wheelTrack = _buildWheelTrack();
     const divider = Divider(color: Colors.white24, height: 6.0, thickness: 0.5);
 
-    // App switcher is always placed above the scroll wheel.
-    // In portrait mode, place the scroll wheel at the very bottom for easy thumb reach.
+    // Backspace is exposed directly on the outer right rail (with hold-to-repeat).
+    // In portrait mode, Keyboard sits at the very bottom below the scroll wheel.
     final List<Widget> items = widget.isPortrait
         ? [
             collapseBtn,
             divider,
             appSwitcherBtn,
             quickKeysBtn,
-            keyboardBtn,
+            backspaceBtn,
             divider,
             wheelTrack,
+            divider,
+            keyboardBtn,
           ]
         : [
             collapseBtn,
@@ -1058,6 +1192,7 @@ class _MobileEdgeToolsState extends State<MobileEdgeTools> {
             wheelTrack,
             divider,
             quickKeysBtn,
+            backspaceBtn,
             keyboardBtn,
           ];
 
