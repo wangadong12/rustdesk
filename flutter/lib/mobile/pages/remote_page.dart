@@ -9,6 +9,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_camera_pip.dart';
 import 'package:flutter_hbb/mobile/widgets/mobile_edge_tools.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
@@ -107,6 +108,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _rightScrollExpanded = true;
   bool _rightScrollBeforeAppSwitcher = true;
   bool _showAppSwitcher = false;
+  bool _showCameraPip = false;
   bool _screenshotMode = false;
   ui.Image? _screenshotFrozenImage;
   double _screenshotScale = 1.0;
@@ -220,6 +222,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (isAndroid) {
       _volumeKeysChannel.setMethodCallHandler(_handleVolumeKeyCall);
       _syncVolumeKeyIntercept();
+      unawaited(_volumeKeysChannel.invokeMethod('start_keep_alive'));
     }
 
     // Wayland sessions may use clipboard-based text input on the controlled side.
@@ -246,6 +249,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.dispose();
     _tapRippleNotifier.dispose();
     _waylandKeyboardGateWorker?.dispose();
+    _screenshotFrozenImage?.dispose();
+    _screenshotFrozenImage = null;
     if (isCurrentPage) {
       // Close the session up-front so teardown happens synchronously on pop.
       unawaited(bind.sessionClose(sessionId: sessionId));
@@ -256,6 +261,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       gFFI.cursorModel.disposeImages();
       clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
       if (isAndroid) {
+        unawaited(_volumeKeysChannel.invokeMethod('stop_keep_alive'));
         unawaited(_volumeKeysChannel.invokeMethod('set_intercept', false));
         unawaited(
             _volumeKeysChannel.invokeMethod('set_cutout_fullscreen', false));
@@ -287,7 +293,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.paused) {
+      gFFI.ffiModel.onAndroidAppBackgrounded();
+    } else if (state == AppLifecycleState.resumed) {
+      gFFI.ffiModel.onAndroidAppResumed();
       trySyncClipboard();
       // Android 10+ sometimes delays clipboard focus slightly after resume.
       Future.delayed(const Duration(milliseconds: 250), () {
@@ -687,6 +696,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       showToast('当前暂无远程画面可截图');
       return;
     }
+    // Clone the live frame so incoming video updates (which dispose the old
+    // ImageModel._image immediately) never invalidate our frozen screenshot.
+    ui.Image cloned;
+    try {
+      cloned = img.clone();
+    } catch (_) {
+      showToast('画面正在刷新，请稍后再点截图');
+      return;
+    }
+    final prevFrozen = _screenshotFrozenImage;
     final c = gFFI.canvasModel;
     var s = c.scale;
     if (gFFI.ffiModel.isPeerLinux) {
@@ -702,54 +721,71 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _updateUi(() {
       _showEdit = false;
       _showGestureHelp = false;
-      _screenshotFrozenImage = img;
+      _screenshotFrozenImage = cloned;
       _screenshotScale = s;
       _screenshotImgLeft = imgLeft;
       _screenshotImgTop = imgTop;
       _screenshotMode = true;
     });
+    if (prevFrozen != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => prevFrozen.dispose());
+    }
   }
 
   void _exitRegionScreenshotMode() {
-    if (!_screenshotMode) return;
+    final prevFrozen = _screenshotFrozenImage;
+    if (!_screenshotMode && prevFrozen == null) return;
     _updateUi(() {
       _screenshotMode = false;
       _screenshotFrozenImage = null;
     });
+    if (prevFrozen != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => prevFrozen.dispose());
+    }
   }
 
   Future<Uint8List?> _cropScreenshotToPng(Rect screenRect) async {
-    final img = _screenshotFrozenImage ?? gFFI.imageModel.image;
-    if (img == null) return null;
-    final s = _screenshotScale > 0 ? _screenshotScale : 1.0;
-    final imgW = img.width.toDouble();
-    final imgH = img.height.toDouble();
-    final srcLeft =
-        ((screenRect.left - _screenshotImgLeft) / s).clamp(0.0, imgW);
-    final srcTop =
-        ((screenRect.top - _screenshotImgTop) / s).clamp(0.0, imgH);
-    final srcRight =
-        ((screenRect.right - _screenshotImgLeft) / s).clamp(0.0, imgW);
-    final srcBottom =
-        ((screenRect.bottom - _screenshotImgTop) / s).clamp(0.0, imgH);
-    final cropW = (srcRight - srcLeft).round();
-    final cropH = (srcBottom - srcTop).round();
-    if (cropW < 2 || cropH < 2) return null;
+    ui.Image? img = _screenshotFrozenImage;
+    ui.Image? tempClone;
+    if (img == null) {
+      final live = gFFI.imageModel.image;
+      if (live == null) return null;
+      tempClone = live.clone();
+      img = tempClone;
+    }
+    try {
+      final s = _screenshotScale > 0 ? _screenshotScale : 1.0;
+      final imgW = img.width.toDouble();
+      final imgH = img.height.toDouble();
+      final srcLeft =
+          ((screenRect.left - _screenshotImgLeft) / s).clamp(0.0, imgW);
+      final srcTop =
+          ((screenRect.top - _screenshotImgTop) / s).clamp(0.0, imgH);
+      final srcRight =
+          ((screenRect.right - _screenshotImgLeft) / s).clamp(0.0, imgW);
+      final srcBottom =
+          ((screenRect.bottom - _screenshotImgTop) / s).clamp(0.0, imgH);
+      final cropW = (srcRight - srcLeft).round();
+      final cropH = (srcBottom - srcTop).round();
+      if (cropW < 2 || cropH < 2) return null;
 
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    canvas.drawImageRect(
-      img,
-      Rect.fromLTWH(srcLeft, srcTop, cropW.toDouble(), cropH.toDouble()),
-      Rect.fromLTWH(0, 0, cropW.toDouble(), cropH.toDouble()),
-      Paint()..filterQuality = FilterQuality.none,
-    );
-    final picture = recorder.endRecording();
-    final cropped = await picture.toImage(cropW, cropH);
-    final byteData = await cropped.toByteData(format: ui.ImageByteFormat.png);
-    cropped.dispose();
-    picture.dispose();
-    return byteData?.buffer.asUint8List();
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawImageRect(
+        img,
+        Rect.fromLTWH(srcLeft, srcTop, cropW.toDouble(), cropH.toDouble()),
+        Rect.fromLTWH(0, 0, cropW.toDouble(), cropH.toDouble()),
+        Paint()..filterQuality = FilterQuality.none,
+      );
+      final picture = recorder.endRecording();
+      final cropped = await picture.toImage(cropW, cropH);
+      final byteData = await cropped.toByteData(format: ui.ImageByteFormat.png);
+      cropped.dispose();
+      picture.dispose();
+      return byteData?.buffer.asUint8List();
+    } finally {
+      tempClone?.dispose();
+    }
   }
 
   Future<void> _sendCroppedScreenshotToPc(Rect screenRect) async {
@@ -767,7 +803,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _exitRegionScreenshotMode();
       await bind.sessionPasteImage(sessionId: sessionId, data: bytes);
       showToast('已截图并写入电脑剪贴板/粘贴');
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Failed to send cropped screenshot to PC: $e');
       showToast('发送截图失败');
     }
   }
@@ -795,7 +832,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       } else {
         showToast('当前平台暂不支持相册保存');
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Failed to save cropped screenshot to phone: $e');
       showToast('保存截图失败');
     }
   }
@@ -933,6 +971,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     liveMq.viewInsets.bottom > 0 ? liveMq.viewInsets.bottom : keyboardInset;
                 final liveBottomSafe =
                     liveMq.padding.bottom > 0 ? liveMq.padding.bottom : bottomSafeInset;
+                final liveTopSafe = liveMq.padding.top > 0
+                    ? liveMq.padding.top
+                    : outerMediaQuery.padding.top;
                 final kbVisible = keyboardVisibilityController.isVisible &&
                     (_showEdit || chatKeyboardRequested);
                 return getRawPointerAndKeyBody(
@@ -978,6 +1019,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                     relativeMouseMode: relativeMouse,
                                     isPortrait: isPortrait,
                                     keyboardInset: liveKeyboardInset,
+                                    topSafeInset: liveTopSafe,
                                     bottomSafeInset: liveBottomSafe,
                                   ),
                                 ),
@@ -1134,6 +1176,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                             ? _exitRegionScreenshotMode
                                             : _enterRegionScreenshotMode),
                                     if (bind.mainGetBuildinOption(
+                                                key:
+                                                    kOptionHideToolbarViewCamera) !=
+                                            'Y' &&
+                                        !isViewCameraMenuHidden())
+                                      _slimBarIcon(
+                                        icon: Icon(_showCameraPip
+                                            ? Icons.videocam
+                                            : Icons.videocam_outlined),
+                                        tooltip:
+                                            _showCameraPip ? '关闭摄像头' : '看摄像头',
+                                        active: _showCameraPip,
+                                        onPressed: () {
+                                          HapticFeedback.selectionClick();
+                                          _updateUi(() => _showCameraPip =
+                                              !_showCameraPip);
+                                        },
+                                      ),
+                                    if (bind.mainGetBuildinOption(
                                             key:
                                                 kOptionHideToolbarKeyboardSettings) !=
                                         'Y')
@@ -1274,6 +1334,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     required bool relativeMouseMode,
     required bool isPortrait,
     required double keyboardInset,
+    required double topSafeInset,
     required double bottomSafeInset,
   }) {
     final kbVisible = keyboardVisibilityController.isVisible &&
@@ -1353,9 +1414,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           FloatingMouse(
             ffi: gFFI,
           ),
+        if (_showCameraPip && !_screenshotMode && hasDisplays)
+          Positioned.fill(
+            child: MobileCameraPip(
+              peerId: widget.id,
+              parentSessionId: sessionId,
+              password: widget.password,
+              isSharedPassword: widget.isSharedPassword,
+              forceRelay: widget.forceRelay,
+              isPortrait: isPortrait,
+              topSafeInset: topSafeInset,
+              onClose: () => _updateUi(() => _showCameraPip = false),
+            ),
+          ),
         if (_screenshotMode)
           Positioned.fill(
             child: _RegionScreenshotOverlay(
+              frozenImage: _screenshotFrozenImage,
+              imgLeft: _screenshotImgLeft,
+              imgTop: _screenshotImgTop,
               imageBounds: _screenshotFrozenImage == null
                   ? null
                   : Rect.fromLTWH(
@@ -2254,18 +2331,38 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
   );
 }
 
-void sendPrompt(bool isMac, String key) {
-  final old = isMac ? gFFI.inputModel.command : gFFI.inputModel.ctrl;
-  if (isMac) {
-    gFFI.inputModel.command = true;
-  } else {
-    gFFI.inputModel.ctrl = true;
-  }
-  gFFI.inputModel.inputKey(key);
-  if (isMac) {
-    gFFI.inputModel.command = old;
-  } else {
-    gFFI.inputModel.ctrl = old;
+Future<void> sendPrompt(bool isMac, String key) async {
+  final modKey = isMac ? 'Meta' : 'VK_CONTROL';
+  final oldMod = isMac ? gFFI.inputModel.command : gFFI.inputModel.ctrl;
+  final oldCtrl = gFFI.inputModel.ctrl;
+  final oldAlt = gFFI.inputModel.alt;
+  final oldShift = gFFI.inputModel.shift;
+  final oldCmd = gFFI.inputModel.command;
+  try {
+    gFFI.inputModel.ctrl = false;
+    gFFI.inputModel.alt = false;
+    gFFI.inputModel.shift = false;
+    gFFI.inputModel.command = false;
+    if (!oldMod) {
+      gFFI.inputModel.inputKey(modKey, down: true, press: false);
+      await Future.delayed(const Duration(milliseconds: 25));
+    }
+    gFFI.inputModel.ctrl = !isMac;
+    gFFI.inputModel.command = isMac;
+    gFFI.inputModel.inputKey(key, down: true, press: false);
+    await Future.delayed(const Duration(milliseconds: 35));
+    gFFI.inputModel.inputKey(key, down: false, press: false);
+    if (!oldMod) {
+      await Future.delayed(const Duration(milliseconds: 25));
+      gFFI.inputModel.ctrl = false;
+      gFFI.inputModel.command = false;
+      gFFI.inputModel.inputKey(modKey, down: false, press: false);
+    }
+  } finally {
+    gFFI.inputModel.ctrl = oldCtrl;
+    gFFI.inputModel.alt = oldAlt;
+    gFFI.inputModel.shift = oldShift;
+    gFFI.inputModel.command = oldCmd;
   }
 }
 
@@ -2294,6 +2391,9 @@ enum _CropDragMode { none, newRect, move, tl, tr, bl, br }
 /// Drag anywhere to draw a selection box, drag corners/body to fine-tune,
 /// then send the 1:1 native-resolution crop directly to PC clipboard or phone gallery.
 class _RegionScreenshotOverlay extends StatefulWidget {
+  final ui.Image? frozenImage;
+  final double imgLeft;
+  final double imgTop;
   final Rect? imageBounds;
   final double scale;
   final Future<void> Function(Rect screenRect) onSendToPc;
@@ -2301,6 +2401,9 @@ class _RegionScreenshotOverlay extends StatefulWidget {
   final VoidCallback onCancel;
 
   const _RegionScreenshotOverlay({
+    required this.frozenImage,
+    required this.imgLeft,
+    required this.imgTop,
     required this.imageBounds,
     required this.scale,
     required this.onSendToPc,
@@ -2496,6 +2599,18 @@ class _RegionScreenshotOverlayState extends State<_RegionScreenshotOverlay> {
       return Stack(
         fit: StackFit.expand,
         children: [
+          if (widget.frozenImage != null)
+            IgnorePointer(
+              child: CustomPaint(
+                painter: ImagePainter(
+                  image: widget.frozenImage,
+                  x: widget.imgLeft / s,
+                  y: widget.imgTop / s,
+                  scale: s,
+                ),
+                size: viewport,
+              ),
+            ),
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onPanStart: (d) => _onPanStart(d, viewport),
