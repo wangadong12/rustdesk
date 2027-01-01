@@ -148,6 +148,14 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "start_keep_alive" -> {
+                        ClientKeepAliveService.start(applicationContext)
+                        result.success(true)
+                    }
+                    "stop_keep_alive" -> {
+                        ClientKeepAliveService.stop(applicationContext)
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -421,6 +429,7 @@ class MainActivity : FlutterActivity() {
         // for recreation (configuration change, "don't keep activities"),
         // which must not tear down a live session.
         if (isFinishing) {
+            ClientKeepAliveService.stop(applicationContext)
             FFI.closeAllSessions()
         }
         mainService?.let {
