@@ -137,6 +137,8 @@ class FfiModel with ChangeNotifier {
   DateTime? _offlineReconnectStartTime;
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
+  bool _androidBackgrounded = false;
+  bool _androidBackgroundInterruptedConnection = false;
   bool _viewOnly = false;
   bool _showMyCursor = false;
   WeakReference<FFI> parent;
@@ -950,6 +952,15 @@ class FfiModel with ChangeNotifier {
       return;
     }
 
+    if (isAndroid &&
+        _androidBackgrounded &&
+        (title == 'Connection Error' ||
+            type == 'restarting' ||
+            (type == 'restarting-show' && title == 'Connecting...'))) {
+      _androidBackgroundInterruptedConnection = true;
+      return;
+    }
+
     // Disable relative mouse mode on any error-type message to ensure cursor is released.
     // This includes connection errors, session-ending messages, elevation errors, etc.
     // Safety: releasing pointer lock on errors prevents the user from being stuck.
@@ -1025,6 +1036,7 @@ class FfiModel with ChangeNotifier {
   void resetRestartReconnectState() {
     _restartReconnectDelayTimer?.cancel();
     _restartReconnectDelayTimer = null;
+    _androidBackgroundInterruptedConnection = false;
   }
 
   void beginAndroidDocumentPicker() {
@@ -1041,6 +1053,22 @@ class FfiModel with ChangeNotifier {
       return;
     }
     _androidDocumentPickerInterruptedConnection = false;
+    reconnect(parent.target!.dialogManager, sessionId, false);
+  }
+
+  void onAndroidAppBackgrounded() {
+    if (!isAndroid) return;
+    _androidBackgrounded = true;
+  }
+
+  void onAndroidAppResumed() {
+    if (!isAndroid) return;
+    _androidBackgrounded = false;
+    if (!_androidBackgroundInterruptedConnection ||
+        parent.target?.closed == true) {
+      return;
+    }
+    _androidBackgroundInterruptedConnection = false;
     reconnect(parent.target!.dialogManager, sessionId, false);
   }
 
